@@ -1255,6 +1255,11 @@ class SettingsViewModel(
     private val _videoVerticalSwipeSwitch = MutableStateFlow(PreferencesManager.DEFAULT_VIDEO_VERTICAL_SWIPE_SWITCH)
     val videoVerticalSwipeSwitch: StateFlow<Boolean> = _videoVerticalSwipeSwitch.asStateFlow()
 
+    /** 竖屏 / 短视频上下滑切换上下集（v1.9.7.0，默认开启） */
+    private val _videoPortraitSwipeSwitch =
+        MutableStateFlow(PreferencesManager.DEFAULT_VIDEO_PORTRAIT_SWIPE_SWITCH)
+    val videoPortraitSwipeSwitch: StateFlow<Boolean> = _videoPortraitSwipeSwitch.asStateFlow()
+
     /** 小窗播放（PIP）开关（v1.5.1.0，默认关闭） */
     private val _videoPipEnabled = MutableStateFlow(PreferencesManager.DEFAULT_VIDEO_PIP_ENABLED)
     val videoPipEnabled: StateFlow<Boolean> = _videoPipEnabled.asStateFlow()
@@ -1407,6 +1412,9 @@ class SettingsViewModel(
         }
         viewModelScope.launch {
             preferencesManager.videoVerticalSwipeSwitchFlow.collect { _videoVerticalSwipeSwitch.value = it }
+        }
+        viewModelScope.launch {
+            preferencesManager.videoPortraitSwipeSwitchFlow.collect { _videoPortraitSwipeSwitch.value = it }
         }
         viewModelScope.launch {
             preferencesManager.videoPipEnabledFlow.collect { _videoPipEnabled.value = it }
@@ -1667,6 +1675,11 @@ class SettingsViewModel(
 
     fun setVideoVerticalSwipeSwitch(value: Boolean) {
         viewModelScope.launch { preferencesManager.setVideoVerticalSwipeSwitch(value) }
+    }
+
+    /** 竖屏 / 短视频上下滑切换上下集（v1.9.7.0） */
+    fun setVideoPortraitSwipeSwitch(value: Boolean) {
+        viewModelScope.launch { preferencesManager.setVideoPortraitSwipeSwitch(value) }
     }
 
     fun setVideoPipEnabled(value: Boolean) {

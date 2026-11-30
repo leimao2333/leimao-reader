@@ -1261,6 +1261,48 @@
   - 现状：`ui/theme/Theme.kt` 基础 MD3，TODO C1 未做。
   - 涉及：`ui/theme/`（与 C1 合并优先做）。
 
+## 十七、2026-11-30 反馈批次（待做）
+
+- [x] **V1（P1）竖屏短视频「上下滑动切集」开关，默认打开** ✅ 已落地（`video_portrait_swipe_switch` 默认 true，五层链路齐全；设置页「竖屏上下滑切集」，实测可见可切换）
+  - 现状：`VideoPlayerScreen.kt` L535–595 已实现竖滑切集；`switchByVertical = !currentIsLandscapeFullscreen || currentVerticalSwipeSwitch` 使竖屏/窗口态**无条件生效**，只有横屏受 `videoVerticalSwipeSwitch` 控制。缺一个独立的竖屏开关。
+  - 涉及（照抄 `verticalSwipeSwitch` 链路）：`PreferencesManager.kt`（KEY / DEFAULT / Flow+setter）、`SettingsViewModel.kt`（StateFlow / collect / setter）、`SettingsScreen.kt`（collectAsState + SettingRow/Switch）、`VideoPlayerViewModel.kt` 的 `VideoPrefs`、`VideoPlayerScreen.kt` 的 `rememberUpdatedState` 与 L548–549 判定。
+  - 注意：短剧沉浸是 `isShortDrama && !shortDramaLandscape`（L236–241 / L404），新开关要覆盖它。
+
+- [x] **V2（P2）视频选集页面加排序（正序 / 倒序）** ✅ 已落地（播放器两个面板 + 详情页都有「正序/倒序」；只反转展示层，集号与「上次看到」按原序算；实测倒序后序列 10→1 且集号不变）
+  - 现状：`VideoControls.kt` 的 `EpisodeLineSheet` L788–862、`ShortDramaEpisodeSheet` L1104–1219 均无排序；UI 序号全是 `index + 1` 硬算，不解析标题。
+  - 落点：`VideoPlayerScreen.kt` L916 / L948 / L995 传派生后的 `displayEpisodes`；L935–937 短剧 `onPick` 必须按**派生表**取对象（它按 index 取值），否则点倒序第 1 格会播原第 1 集。普通视频 `onPick` 传对象无需改。
+  - 红线：只反转 UI 展示，不要反转 `VideoPlayerViewModel._episodes`，否则 `currentIndex` / `playNext` / `playPrev` / 续播索引语义全乱。详情页 `VideoDetailScreen.kt` L363 是否需要同步，另行确认。
+
+- [x] **V3（P1）视频源封面加载优化** ✅ 已落地（v1.9.7.1）：真机 `xl.json` 样本里 `vod_pic` 指向独立图片域名，按站点父域注册命中不了。`MacCmsParser.collectCoverHosts` + `rememberHosts` 按响应里的真实图床 host 注册「站点 Referer + 浏览器 UA + 图片 Accept」；站点主域 / 接口域也注册兜底头。
+- [ ] **V4（P1）视频源「*****」封面与视频加载优化** — 封面链路已按上条修复；播放链路仍走 `ContentResult.videoHeaders`（Accept + 站点 Referer），`AdFilterDataSource` / 清晰度 / 预缓冲未改，待真机日志。
+- [x] **V5（P1）视频源封面加载优化** ✅ 同 V3（按真实图床 host 注册请求头）。
+- [x] **V6（P2）视频源优化（封面）** ✅ 同 V3；播放 / 列表症状仍待补充。
+  - 核查入口：`MacCmsParser.kt` 的 `toItem` / `listArray` / `coverBase` / `collectCoverHosts`、`MoonTvSourceAdapter.kt` 的 `rememberHosts` / `coverHeaders` / `coverBase` / `explore` / `detail`。此前已补 9 个封面字段候选、相对地址补全、`data` 包裹拆包、无 `class` 时归纳分类。
+  - 手机侧取证结论：私有库无 root、`run-as` 被拒（release 不可调试）、`adb backup` 只回传空包，无法直接读 `sources` 表；改用外部存储样本（`xl.json` 的采集响应 / `det.json` 的漫画详情）定位到「独立图床」这一共同根因。
+
+- [x] **V13（P1）阅读页底部大片留白** ✅ 已落地（v1.9.7.7）：`ReaderPaginator` 默认 `pageFillRatio` 0.92 → 0.98；下一段整段放不下时不再直接换页，而是按当前页剩余空间用 `maxFittingLength` + `naturalCut` 切一段前缀填进去（先按纯段落切再补段间换行，避免 `naturalCut` 贴着 `\n` 切出空前缀），余下部分留下一页。`ReaderPaginatorFillTest` 覆盖通过。
+
+- [x] **V12（P1）目录有章节但正文全空** ✅ 已落地（v1.9.7.6）：真机导出缓存发现 121 章的 `url` 全是空串。根因是书源 `chapterUrl` 写成 `https://站点{{@@tag.a@href}}`，而 `LegadoRuleEngine` 的 `{{}}` 模板此前只在 `extractFromDocument`（整篇文档）里支持，字段规则走的是元素级 `extractFromElement`，整串被当 CSS 选择器 → 空串。新增元素级模板渲染 `renderBraceTemplateOnElement`，按当前章节节点求值；`LegadoBraceTemplateTest` 加回归用例。清掉手机上该书的空 URL 目录缓存后，第一章正文已正常显示（1/20 页）。
+
+- [x] **V11（P1）手机里 6 个小说源的搜索规则优化** ✅ 已落地（v1.9.7.5）：从真机导出这 6 个源的规则原文，逐站抓搜索页确认真实返回结果（`.common-bookele` 约 636–850 条 / `.fk li` 约 637–701 条）。问题：两条规则把结果截到 `[0:4]` 或指向外层容器（每次 1 条），其余规则一次解析全部数百条。统一改为 `[0:200]`；修正 `新御书屋` 的 `bookList`（`class.slist` → `.fk li[0:200]`）；清掉 `新御宅屋③` 源地址里的 `#🚀` 标记。规则已写回手机数据库。
+  - 封面说明：这几个站的搜索页与详情页 HTML 里**没有封面图节点**，规则里的固定图片地址是占位兜底，不是抓错字段。
+
+- [x] **V7（P1）小说源正文插图优化** ✅ 已落地（v1.9.7.1）：`LegadoSourceAdapter.replaceNovelImages` 在正文 HTML 尚未压成纯文本时把 `<img>` 换成整行 `![alt](绝对地址)`，交由阅读页已有的 A10 插图卡片渲染（不侵入 Canvas 分页 / 搜索 / 朗读的纯文本假设）。支持 `src` / `data-src` / `data-original` 等懒加载字段、相对与协议相对地址、反斜杠转义、脏值过滤；图床 host 注册站点 Referer / UA。`NovelInlineImageTest` 覆盖通过。
+  - 边界：插图目前是底部卡片条（A10 的既定设计），不是行内嵌图；要行内嵌图仍需改分页与测量模型。
+
+- [x] **V8（P1）漫画源封面加载优化** ✅ 已落地（v1.9.7.1）：真机 `det.json` 里封面是独立 IP 图床（`https://IP:端口/...`），与站点主域无父子关系。`VeneraSourceAdapter.registerCoverHost` 在列表 / 详情解析封面后按真实 host 注册「站点 Referer + 浏览器 UA + 图片 Accept」；站点 host 仍注册兜底头，且用 `registerIfAbsent` 不覆盖正文阶段注册的精确头。
+
+- [x] **V9（P1）搜索滚动条命中范围精准化** ✅ 已落地（`VerticalScrollbar.kt`：命中容错 32dp→10dp、拇指高度封顶 40% 视口、**UP 事件不再无条件 consume** —— 后者是「点右边没反应」的真因：手指落在拇指附近的一次点击，抬起事件被吞，下层 clickable 收不到）
+  - 现状：`ui/components/VerticalScrollbar.kt` 在右侧叠了约 **52dp 触控带**，并把「拇指附近 ±32dp」算作有效命中，右侧整条竖带被滚动条吃掉，点不到右边的书籍 / 内容。
+  - 落点：收窄触控带、只在**按住拇指**时接管拖拽；非拇指区把事件还给下层卡片。涉及 `GroupedSearchResults.kt` 与各搜索页（`NovelSearchScreen` / `ComicSearchScreen` / `VideoSearchScreen` / `TagSearchScreen`）对 `VerticalScrollbar` 的调用。
+  - 验收：搜索结果右侧卡片（含右侧箭头 / 加入书架按钮）可正常点击，滚动条仍可拖动。
+  - 追加修复（v1.9.7.2）：真机 5 列标签宫格里**最右一列仍然点不中** —— 只收紧纵向容错不够，52dp 触控带横向几乎盖住整列，且拇指封顶 40% 屏高让纵向命中区过大。改为横向只认最右 24dp（可见拇指所在）+ 纵向容错 4dp，拇指封顶降到 30%；其余位置的按下事件不接管，直接交给卡片。
+  - 追加修复（v1.9.7.3）：上版仍点不中 —— 真机对照「左列能进详情、右列没反应」，诊断日志显示右列点击时滚动条根本没收到事件，说明不是命中范围而是**叠放抢事件**。改为搜索结果用 `Row` 分区：列表/宫格 `weight(1f)`，滚动条独占 20dp 窄栏（`touchWidth=12dp / pressedTouchWidth=20dp`）；命中范围缩到滑块本身（横向 16dp、纵向零容错），不再与卡片重叠。
+
+- [x] **V10（P1）检查最近闪退原因并修复** ✅ 已定位并修复（真因不是播放器：`SourceDao` 对 `sources` 表 `SELECT *` 时把 `rawContent` 全读出来，几百个源超过 CursorWindow 2MB 上限 → `IllegalStateException: Couldn't read row N, col M from CursorWindow`，崩在 Room 的 Flow 协程里，表现为闪退 + 源全丢 + 播放不了。修复：列表/观察查询改投影 + `LENGTH(rawContent)`，启动恢复与备份改分页 40 条）
+  - 已知历史：2026-11-19 有一条 ANR（`reason=6`，`Input dispatching timed out ... Waited 5001ms`），主线程被视频首页 60 次整页重组打满，已做 400ms 节流 + `Dispatchers.Default` 迁移。
+  - 本批：`logcat -b crash` / `dumpsys activity exit-info com.novelreader` 重查 11-25 之后的新记录；release 包非 debuggable，`files/crash/` 无法 `run-as` 读取，必要时靠系统退出记录定位。
+
 ## 备注
 - 改动涉及 `books` 表结构或 `RssFeedEntity` 时，必须写 Room 迁移（`AppDatabase.kt`）并自增数据库版本。
 - 新增设置项统一走 `core/preferences/PreferencesManager.kt`，不要各自散落存 SharedPreferences。

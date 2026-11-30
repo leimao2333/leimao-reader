@@ -94,6 +94,8 @@ data class VideoPrefs(
     val autoNext: Boolean = false,
     /** 横屏全屏上下滑切换上下集（v1.4.7.0） */
     val verticalSwipeSwitch: Boolean = true,
+    /** 竖屏 / 短视频上下滑切换上下集（v1.9.7.0，默认开启） */
+    val portraitSwipeSwitch: Boolean = true,
     /** 小窗播放（PIP）开关（v1.5.1.0，默认关闭） */
     val pipEnabled: Boolean = false,
     /** 预加载集数（向后预取接下来 N 集，默认 3；v1.6.0.0） */
@@ -416,6 +418,7 @@ class VideoPlayerViewModel(
                 savedSpeed = preferencesManager.videoSpeedFlow.first() / 100f,
                 autoNext = preferencesManager.videoAutoNextFlow.first(),
                 verticalSwipeSwitch = preferencesManager.videoVerticalSwipeSwitchFlow.first(),
+                portraitSwipeSwitch = preferencesManager.videoPortraitSwipeSwitchFlow.first(),
                 pipEnabled = preferencesManager.videoPipEnabledFlow.first(),
                 prefetchAhead = preferencesManager.videoPrefetchAheadFlow.first(),
                 longPressRewind = preferencesManager.videoLongPressRewindFlow.first(),
@@ -453,6 +456,11 @@ class VideoPlayerViewModel(
             launch {
                 preferencesManager.videoVerticalSwipeSwitchFlow.collect { v ->
                     _prefs.update { it.copy(verticalSwipeSwitch = v) }
+                }
+            }
+            launch {
+                preferencesManager.videoPortraitSwipeSwitchFlow.collect { v ->
+                    _prefs.update { it.copy(portraitSwipeSwitch = v) }
                 }
             }
             launch {

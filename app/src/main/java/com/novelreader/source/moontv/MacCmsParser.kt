@@ -111,6 +111,25 @@ object MacCmsParser {
         hosts.toList()
     }.getOrDefault(emptyList())
 
+    /**
+     * 收集一份采集响应里用到的全部**封面图床域名**（v1.9.7.1）。
+     *
+     * 与 [collectPlayHosts] 分开：图片域名和视频域名通常是两套，而图片请求
+     * 由 Coil 直发（见 [com.novelreader.core.image.CoverHeaderRegistry]），
+     * 站点只认自己的 Referer，必须按实际图床 host 注册请求头。
+     */
+    fun collectCoverHosts(json: String): List<String> = runCatching {
+        val arr = listArray(json) ?: return emptyList()
+        val hosts = LinkedHashSet<String>()
+        arr.forEach { el ->
+            val obj = el as? JsonObject ?: return@forEach
+            COVER_KEYS.forEach { key ->
+                HOST_IN_URL.findAll(str(obj, key)).forEach { hosts += it.groupValues[1].lowercase() }
+            }
+        }
+        hosts.toList()
+    }.getOrDefault(emptyList())
+
     /** 地址的路径部分（忽略查询串 / 锚点）是否以媒体后缀结尾 */
     private fun isMediaPath(url: String): Boolean {
         val path = url.substringBefore('#').substringBefore('?')

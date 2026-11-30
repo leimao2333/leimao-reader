@@ -1401,10 +1401,10 @@ class LegadoSourceAdapter(
             val afterRegex = applySourceReplaceRegex(text, rule["replaceRegex"])
             // 正文规则常带 @html 提取（如 xxx@html），结果是 HTML 片段，
             // 必须转成纯文本（按块级标签保留段落换行），否则 div/br/&nbsp; 直接显示给用户
-            htmlToPlainText(afterRegex)
+            htmlToPlainText(afterRegex, pageUrl)
         } else {
             // JSON 正文可能是含 <br>/&nbsp; 的 HTML 片段，同样归一化并保留缩进
-            normalizePlainText(applyHtmlEntities(text))
+            normalizePlainText(applyHtmlEntities(text, pageUrl))
         }
         return ContentResult.novel(cleaned)
     }
@@ -1425,13 +1425,14 @@ class LegadoSourceAdapter(
     }
 
     /** 解码 JSON 正文里常见的 HTML 实体与 <br> 标签（保留段落与缩进） */
-    private fun applyHtmlEntities(text: String): String {
+    private fun applyHtmlEntities(text: String, pageUrl: String? = null): String {
         if (text.isBlank()) return text
         var t = text
         if (t.contains('<')) {
             t = runCatching {
                 val doc = Jsoup.parse(t)
                 doc.outputSettings().prettyPrint(false)
+                replaceNovelImages(doc, pageUrl)
                 doc.select("br").forEach { it.appendText("\n") }
                 doc.select("p, div").forEach { it.appendText("\n") }
                 doc.wholeText()
@@ -1455,11 +1456,14 @@ class LegadoSourceAdapter(
      * 旧实现对每行做了 `trim()`，把缩进一并删除，导致「段落没有首行缩进」。
      * 这里只压缩「行尾空白与行内连续空白」，保留行首缩进。
      */
-    private fun htmlToPlainText(text: String): String {
+    private fun htmlToPlainText(text: String, pageUrl: String? = null): String {
         if (!text.contains('<')) return normalizePlainText(text)
         return runCatching {
             val doc = Jsoup.parse(text)
             doc.outputSettings().prettyPrint(false)
+            // v1.9.7.1：先把 <img> 换成独立成行的 `![alt](绝对地址)`，
+            // 阅读页 A10 的 ReaderImageParser 会把它抽成插图卡片并从正文剔除
+            replaceNovelImages(doc, pageUrl)
             // Jsoup 的 text() 会丢失段落边界，先用 br 换行占位再转
             doc.select("br").forEach { it.appendText("\n") }
             // 块级标签结束处补换行，让 <p>/<div> 之间形成分段
@@ -1467,6 +1471,50 @@ class LegadoSourceAdapter(
             val raw = doc.wholeText()
             normalizePlainText(raw)
         }.getOrDefault(text)
+    }
+
+    /**
+     * 把正文 HTML 里的 `<img>` 换成阅读页能识别的插图段落（v1.9.7.1）。
+     *
+     * - 相对地址按**当前正文页 URL**补全（与漫画正文同一口径），协议相对地址、
+     *   `data-src` / `data-original` 这类懒加载字段一并支持；
+     * - URL 经 [CoverUrl.sanitize] 清洗，JS `undefined` / 空值字面量不会混进正文；
+     * - 图床 host 注册进 [CoverHeaderRegistry]，让图片请求带站点 Referer / UA，
+     *   否则独立图床上会 403；
+     * - 输出格式严格是整行 `![alt](url)`，与 `ReaderImageParser` 的识别规则一致。
+     */
+    internal fun replaceNovelImages(doc: org.jsoup.nodes.Document, pageUrl: String?) {
+        val imgs = doc.select("img").toList()
+        if (imgs.isEmpty()) return
+        for (img in imgs) {
+            val raw = listOf("data-src", "data-original", "data-url", "data-echo", "src")
+                .asSequence()
+                .map { img.attr(it) }
+                .firstOrNull { it.isNotBlank() }
+                ?: continue
+            // JS 字符串字面量常把斜杠转义（`https:\/\/…`），先归一再补全，
+            // 否则会把整串当作相对路径拼到章节地址后面
+            val normalized = raw.replace("\\/", "/").replace('\\', '/').replace("&amp;", "&").trim()
+            val url = com.novelreader.core.util.CoverUrl.resolve(normalized, pageUrl) ?: continue
+            rememberNovelImageHost(url)
+            val alt = img.attr("alt").ifBlank { img.attr("title") }
+                .replace(']', ' ').replace(')', ' ').replace('\n', ' ').trim()
+            img.before("\n![${alt}](${url.replace(")", "%29")})\n")
+            img.remove()
+        }
+    }
+
+    /** 正文插图的图床 host 注册请求头（v1.9.7.1，与封面注册同一套语义） */
+    private fun rememberNovelImageHost(url: String) {
+        val host = runCatching { java.net.URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        val registered = buildMap {
+            putAll(headers)
+            if (keys.none { it.equals("Referer", ignoreCase = true) }) put("Referer", baseUrl)
+            if (keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                put("User-Agent", com.novelreader.core.network.UserAgents.WEB)
+            }
+        }
+        com.novelreader.core.image.CoverHeaderRegistry.registerIfAbsent(host, registered)
     }
 
     /**

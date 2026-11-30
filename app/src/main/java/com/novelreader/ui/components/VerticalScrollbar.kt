@@ -298,8 +298,12 @@ private fun ScrollbarBox(
         }
 
         val minThumbPx = with(density) { minThumbHeight.toPx() }
+        // 拇指封顶 30% 视口（v1.9.7.2，原 40%）：搜索结果常常只比一屏多一点，
+        // 按比例算出来的拇指能占四成屏高，纵向命中区太大，最右一列的卡片就点不中。
+        // 封顶到 30% 后仍是能看出比例的滑块，命中区也跟着收窄。
+        val maxThumbPx = (viewportPx * 0.3f).coerceAtLeast(minThumbPx.coerceAtMost(viewportPx))
         val thumbPx = (viewportPx * viewportPx / contentPx)
-            .coerceIn(minThumbPx.coerceAtMost(viewportPx), viewportPx)
+            .coerceIn(minThumbPx.coerceAtMost(viewportPx), maxThumbPx)
         val maxThumbTop = (viewportPx - thumbPx).coerceAtLeast(0f)
 
         // 首项已滚出去的部分也算进度，避免整项跳动
@@ -336,19 +340,22 @@ private fun ScrollbarBox(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        // v1.8.8.4：**只有按在拇指附近才算数**。
-                        // 触控带为了好按做得很宽（52dp），但整条都吃事件的话，列表右侧
-                        // 那一竖条的点击/翻页全被它吞掉 —— 用户点右边没反应，体验很差。
-                        // 现在按在拇指上下各 32dp 之外就直接放行，事件照常传给下层。
-                        val hitSlop = 32.dp.toPx()
+                        // v1.9.7.3：命中范围**就是滑块本身**，不再留额外容错：
+                        // 横向取滑块绘制宽度（按住时 13dp）再留 3dp，纵向零容错。
+                        // 手指没落在看得见的滑块上就把事件原样交给下层卡片。
+                        val hitSlop = 0.dp.toPx()
+                        val gripFromRight = with(density) { 16.dp.toPx() }
+                        if (down.position.x < constraints.maxWidth - gripFromRight) {
+                            return@awaitEachGesture
+                        }
                         val top = thumbTopState.value
                         val bottom = top + thumbHeightState.value
                         if (down.position.y < top - hitSlop || down.position.y > bottom + hitSlop) {
                             return@awaitEachGesture
                         }
-                        // 不等触摸阈值：手指落下就放大，这样「按到了」是立刻可见的
                         pressed = true
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        // 拖动过才震：单纯点一下不该有反馈，否则更像是「按到了滚动条」
+                        var moved = false
                         try {
                             // 不用 drag()，自己跟事件流（v1.8.7.6 真机定位）：
                             // drag() 只对 Move 事件吐位移、会忽略 UP——而快速一甩时
@@ -364,9 +371,16 @@ private fun ScrollbarBox(
                                 // **恒返回 0**，先 consume() 再读位移，等于永远读到 0 ——
                                 // 表现就是「滚动条把触摸吃掉了，但列表一格不动」。
                                 val dy = change.positionChange().y
-                                change.consume()
                                 if (dy != 0f) {
+                                    // v1.9.7.0：**先判定拖动、再 consume**。
+                                    // 旧代码每个事件都无条件 consume（包括没有位移的 UP），
+                                    // 于是「落在拇指附近的点击」虽然没滚动，UP 却被吞掉，
+                                    // 下层卡片的 clickable 收不到抬起事件 → 点击作废。
+                                    // 这就是「右侧内容经常点不到」的第二个原因。
+                                    moved = true
                                     dragging = true
+                                    change.consume()
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     // 只累加、不启协程：真正滚动由上面的消费协程合并执行
                                     pendingDelta.updateAndGet { it + dy * ratioState.value }
                                     scrollSignal.trySend(Unit)

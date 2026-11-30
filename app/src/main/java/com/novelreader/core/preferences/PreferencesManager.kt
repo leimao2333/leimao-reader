@@ -255,6 +255,9 @@ class PreferencesManager(private val context: Context) {
         val KEY_VIDEO_AUTO_NEXT = booleanPreferencesKey("video_auto_next")
         /** 横屏全屏上下滑切换上下集（v1.4.7.0） */
         val KEY_VIDEO_VERTICAL_SWIPE_SWITCH = booleanPreferencesKey("video_vertical_swipe_switch")
+        /** 竖屏 / 短视频上下滑切换上下集（v1.9.7.0，默认开启） */
+        val KEY_VIDEO_PORTRAIT_SWIPE_SWITCH =
+            booleanPreferencesKey("video_portrait_swipe_switch")
         /** 小窗播放（PIP）开关（v1.5.1.0，默认关闭；关闭时切后台不进入画中画） */
         val KEY_VIDEO_PIP_ENABLED = booleanPreferencesKey("video_pip_enabled")
         /** 长按左侧快退开关（v1.8.3.0，默认开启；关闭后左右长按都变成快进） */
@@ -554,6 +557,8 @@ class PreferencesManager(private val context: Context) {
         const val DEFAULT_VIDEO_AUTO_NEXT = false
         /** 默认开启横屏上下滑切集 */
         const val DEFAULT_VIDEO_VERTICAL_SWIPE_SWITCH = true
+        /** 默认开启竖屏上下滑切集（v1.9.7.0） */
+        const val DEFAULT_VIDEO_PORTRAIT_SWIPE_SWITCH = true
         /** 默认关闭小窗播放（PIP） */
         const val DEFAULT_VIDEO_PIP_ENABLED = false
         /** 默认开启「长按左侧快退」（v1.8.3.0） */
@@ -1325,6 +1330,14 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setVideoVerticalSwipeSwitch(value: Boolean) {
         context.dataStore.edit { it[KEY_VIDEO_VERTICAL_SWIPE_SWITCH] = value }
+    }
+
+    /** 竖屏 / 短视频上下滑切换上下集（v1.9.7.0，默认开启） */
+    val videoPortraitSwipeSwitchFlow: Flow<Boolean> = context.dataStore.data
+        .map { it[KEY_VIDEO_PORTRAIT_SWIPE_SWITCH] ?: DEFAULT_VIDEO_PORTRAIT_SWIPE_SWITCH }
+
+    suspend fun setVideoPortraitSwipeSwitch(value: Boolean) {
+        context.dataStore.edit { it[KEY_VIDEO_PORTRAIT_SWIPE_SWITCH] = value }
     }
 
     /** 小窗播放（PIP）开关（v1.5.1.0，默认关闭） */

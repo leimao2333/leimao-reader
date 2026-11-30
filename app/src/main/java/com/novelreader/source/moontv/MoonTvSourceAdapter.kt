@@ -48,6 +48,33 @@ class MoonTvSourceAdapter(
     private val coverBase: String
         get() = site.detail.takeIf { it.startsWith("http") } ?: site.api
 
+    /**
+     * 站点级封面请求头（v1.9.7.1）。
+     *
+     * 采集站的图床普遍按 `Referer` + `User-Agent` 防盗链，而封面由 Coil 直接加载、
+     * 拿不到源上下文。此前只补了「图床自己根域的 Referer + 通用 UA」，
+     * 站点只认**自己页面**的 Referer 时就会退回占位图。
+     */
+    private val coverHeaders: Map<String, String>
+        get() = buildMap {
+            put("User-Agent", com.novelreader.core.network.UserAgents.WEB)
+            put("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+            site.detail.takeIf { it.startsWith("http") }?.let { put("Referer", it) }
+        }
+
+    init {
+        // 把「站点主页 / 采集接口」两个 host 的封面头注册进全局表（v1.9.7.1）：
+        // 封面挂在主站或其子域时按父域逐级回退即可命中；已经注册过精确头的
+        // host 不覆盖（源自己声明的图床头优先级更高）
+        val headers = coverHeaders
+        for (url in listOf(site.detail, site.api)) {
+            val host = runCatching { java.net.URI(url.trim()).host }.getOrNull()
+            if (!host.isNullOrBlank()) {
+                com.novelreader.core.image.CoverHeaderRegistry.registerIfAbsent(host, headers)
+            }
+        }
+    }
+
     private fun request(params: List<Pair<String, String>>): String =
         HttpClient.get(
             MacCmsParser.buildUrl(site.api, params),
@@ -115,6 +142,13 @@ class MoonTvSourceAdapter(
     private fun rememberHosts(json: String) {
         val hosts = runCatching { MacCmsParser.collectPlayHosts(json) }.getOrDefault(emptyList())
         if (hosts.isNotEmpty()) MediaHostPool.record(info.id, hosts)
+        // v1.9.7.1：封面常在**独立图床**（实测有 `img.xxx.com` 这种），
+        // 按站点父域注册命中不了。这里按响应里的真实图床 host 注册站点 Referer/UA，
+        // 同一 host 被别的源覆盖时以最近解析的这一源为准（与站点 host 的口径一致）。
+        val headers = coverHeaders
+        MacCmsParser.collectCoverHosts(json).forEach { host ->
+            com.novelreader.core.image.CoverHeaderRegistry.register(host, headers)
+        }
     }
 
     /** 本进程内是否已经补过「同源播放域名表」 */

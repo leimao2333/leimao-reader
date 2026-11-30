@@ -20,8 +20,10 @@ import com.novelreader.core.text.ChineseLineBreaker
  *
  * ## 行为等价约定
  *
- * 主循环逐行复刻旧 `paginateByMeasurement`：段落队列、92% 提前收页、空段占位行、
- * 超长段落二分 + 自然断行、`guardLimit` 死循环保护都保持一致。
+ * 主循环复刻旧 `paginateByMeasurement`：段落队列、空段占位行、
+ * 超长段落二分 + 自然断行、`guardLimit` 死循环保护。
+ * v1.9.7.7 起提前收页阈值由 92% 提到 98%，且下一段放不下时会按句读切一段前缀
+ * 填进当前页 —— 此前整段不拆直接换页，页面底部常留出一大块空白。
  * 唯一新增的是 [Result.pages] 里附带的字符区间与 A6 残页策略建议，不影响既有翻页。
  */
 class ReaderPaginator(
@@ -47,14 +49,15 @@ class ReaderPaginator(
      * @param widthPx 可用文本宽度（px），内部会 coerceAtLeast(1)
      * @param heightPx 可用文本高度（px），首屏会先扣掉标题块高度
      * @param showTitle 是否显示章名（隐藏章名时首屏不预留标题高度）
-     * @param pageFillRatio 页内容高度达到该比例就提前收页（旧实现 0.92）
+     * @param pageFillRatio 页内容高度达到该比例就提前收页（v1.9.7.7 由 0.92 提到 0.98，
+     *   减少页面底部空白；仍留 2% 给段距 / 末行测量误差）
      * @param guardLimit 主循环死循环保护上限（旧实现 20000）
      */
     data class Config(
         val widthPx: Float,
         val heightPx: Float,
         val showTitle: Boolean = false,
-        val pageFillRatio: Float = 0.92f,
+        val pageFillRatio: Float = 0.98f,
         val guardLimit: Int = 20000,
     )
 
@@ -128,10 +131,31 @@ class ReaderPaginator(
                     else -> "\n$para"
                 }
                 val trial = buffer.toString() + addition
-                val trialHeight = fitsHeight(trial, remainingHeight) ?: break
+                val trialHeight = fitsHeight(trial, remainingHeight)
+                if (trialHeight == null) {
+                    // v1.9.7.7：下一段整段放不下时，不再直接换页留一大块空白。
+                    // 当前页还有空间就按句读切一段前缀填进去，剩余部分留在下一页。
+                    if (buffer.isNotEmpty()) {
+                        val usedHeight = fitsHeight(buffer.toString(), remainingHeight) ?: 0f
+                        val freeHeight = (remainingHeight - usedHeight).coerceAtLeast(1f)
+                        val candidate = "\n$para"
+                        val maxLen = maxFittingLength(candidate, freeHeight)
+                        if (maxLen > 1) {
+                            // 段间 "\n" 本身是句末断点，直接喂给 naturalCut 会贴着它
+                            // 切出 "\n" 这一无意义前缀 —— 先按纯段落切，再把换行补回去
+                            val paraLimit = maxLen - 1
+                            val cut = naturalCut(para, paraLimit).coerceIn(1, para.length)
+                            buffer.append('\n').append(para, 0, cut)
+                            queue.removeFirst()
+                            val tail = para.substring(cut)
+                            if (tail.isNotBlank()) queue.addFirst(tail)
+                        }
+                    }
+                    break
+                }
                 buffer.append(addition)
                 queue.removeFirst()
-                // 装到 92% 就收页，给段距 / 末行留余量（与旧实现同）
+                // 装到 pageFillRatio 就收页，给段距 / 末行留少量余量
                 if (trialHeight >= remainingHeight * config.pageFillRatio) break
             }
 

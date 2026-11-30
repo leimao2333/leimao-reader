@@ -804,6 +804,16 @@ fun EpisodeLineSheet(
     modifier: Modifier = Modifier,
 ) {
     val c = sheetPalette(dark)
+    // 选集排序（v1.9.7.0）：只影响这一层的展示顺序，不动 ViewModel 里的 _episodes ——
+    // 上一集/下一集、续播索引都还按原序算
+    var reverse by remember { mutableStateOf(false) }
+    val shownEpisodes = remember(episodes, reverse) {
+        if (reverse) episodes.asReversed() else episodes
+    }
+    // 倒序时第 index 格的原始集号 = 总数 - index；正序就是 index + 1
+    val numberAt: (Int) -> Int = { index ->
+        if (reverse) episodes.size - index else index + 1
+    }
     Column(modifier = modifier.fillMaxSize()) {
         // ===== Tab 行 =====
         Row(
@@ -820,6 +830,18 @@ fun EpisodeLineSheet(
                 onTabChange(SheetTabs.LINES)
             }
             Spacer(Modifier.weight(1f))
+            // 选集 Tab：正序 / 倒序切换（v1.9.7.0），只改展示顺序
+            if (tab == SheetTabs.EPISODES && episodes.size > 1) {
+                Text(
+                    text = if (reverse) "倒序" else "正序",
+                    color = c.accent,
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { reverse = !reverse }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
             // 换源 Tab 才需要的两个动作放在 Tab 行右侧，省一行高度
             if (tab == SheetTabs.LINES && lines.size > 1) {
                 Text(
@@ -856,7 +878,7 @@ fun EpisodeLineSheet(
                 onPickLine = onPickLine,
             )
         } else {
-            EpisodeList(episodes, currentUrl, c, onPick)
+            EpisodeList(shownEpisodes, currentUrl, c, onPick, numberAt)
         }
     }
 }
@@ -882,6 +904,13 @@ private fun EpisodeList(
     currentUrl: String,
     c: SheetPalette,
     onPick: (ChapterItem) -> Unit,
+    /**
+     * 第 index 格对应的「原始集号」（1 起）。
+     *
+     * 倒序展示时不能直接用 `index + 1` —— 那样第一格会显示「1」却播最后一集。
+     * 默认正序，等于原来的行为（v1.9.7.0）。
+     */
+    originalNumber: (Int) -> Int = { it + 1 },
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         itemsIndexed(episodes) { index, ep ->
@@ -895,7 +924,7 @@ private fun EpisodeList(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "${index + 1}",
+                    text = "${originalNumber(index)}",
                     color = if (current) c.accent else c.subText,
                     fontSize = 13.sp,
                     modifier = Modifier.width(36.dp),
@@ -1128,6 +1157,12 @@ private fun ShortDramaEpisodeSheet(
         tagBg = Color(0xFF4CAF50).copy(alpha = 0.20f),
     )
     var tab by remember { mutableIntStateOf(ShortDramaSheetTabs.EPISODES) }
+    // 选集排序（v1.9.7.0）：只改这一层的展示顺序。onPick 收的是**原始下标**，
+    // 所以倒序时要把它换算回去，否则点第 1 格会播第 1 集而不是最后一集
+    var reverse by remember { mutableStateOf(false) }
+    val shownEpisodes = remember(episodes, reverse) {
+        if (reverse) episodes.asReversed() else episodes
+    }
     Column(modifier = Modifier.fillMaxSize()) {
         // 顶部：选集 / 换源 / 画面 Tab + 当前集信息
         Row(
@@ -1150,6 +1185,19 @@ private fun ShortDramaEpisodeSheet(
                 tab = ShortDramaSheetTabs.PICTURE
             }
             Spacer(Modifier.weight(1f))
+            // 选集 Tab：正序 / 倒序切换（v1.9.7.0）
+            if (tab == ShortDramaSheetTabs.EPISODES && episodes.size > 1) {
+                Text(
+                    text = if (reverse) "倒序" else "正序",
+                    color = Color(0xFF4CAF50),
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { reverse = !reverse }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             Text(
                 text = "第 ${episodes.indexOfFirst { it.url == currentUrl }.let { if (it >= 0) it + 1 else 1 }} 集",
                 color = Color.White.copy(alpha = 0.6f),
@@ -1190,8 +1238,11 @@ private fun ShortDramaEpisodeSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    gridItemsIndexed(episodes) { index, ep ->
+                    gridItemsIndexed(shownEpisodes) { index, ep ->
                         val current = ep.url == currentUrl
+                        // 倒序时把展示下标换回原始下标：onPick 按原始下标取集
+                        val originalIndex =
+                            if (reverse) episodes.size - 1 - index else index
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1201,11 +1252,11 @@ private fun ShortDramaEpisodeSheet(
                                     if (current) Color(0xFF4CAF50).copy(alpha = 0.28f)
                                     else Color.White.copy(alpha = 0.08f)
                                 )
-                                .clickable { onPick(index) },
+                                .clickable { onPick(originalIndex) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "${index + 1}",
+                                text = "${originalIndex + 1}",
                                 color = if (current) Color(0xFF7ED694) else Color.White.copy(alpha = 0.85f),
                                 fontSize = 18.sp,
                                 fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,

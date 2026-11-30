@@ -25,6 +25,20 @@ object CoverHeaderRegistry {
         byHost[h] = headers.filterKeys { it.isNotBlank() }.filterValues { it.isNotBlank() }
     }
 
+    /**
+     * 仅在该 host **还没有任何条目**时注册（v1.9.7.1）。
+     *
+     * 片源 / 漫画源的「站点级兜底头」（站点 Referer + 浏览器 UA）只是猜测，
+     * 优先级必须低于源自己声明的图床请求头（可能还带 Cookie / 自定义头）。
+     * 适配器构造与首次解析都会调用，用这个入口避免把已经注册好的精确头覆盖掉。
+     */
+    fun registerIfAbsent(host: String, headers: Map<String, String>) {
+        val h = host.trim().lowercase()
+        if (h.isBlank() || headers.isEmpty()) return
+        if (byHost.containsKey(h)) return
+        register(h, headers)
+    }
+
     /** 按 URL host 查请求头；精确匹配优先，未命中时逐级回退父域 */
     fun find(urlHost: String?): Map<String, String> {
         val host = urlHost?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return emptyMap()

@@ -35,6 +35,11 @@ class NovelReaderApp : Application(), ImageLoaderFactory {
         super.onCreate()
         // 崩溃日志落盘：闪退堆栈写 files/crash/，供排查无法复现的崩溃（如采集源播放闪退）
         com.novelreader.core.crash.CrashHandler.install(this)
+        // 系统层的 ANR / native 崩溃记录（v1.9.7.0）：CrashHandler 接不到这两类，
+        // 而 release 包又读不到系统 trace。这里抄一份到外部 crash/ 目录，adb 可直接取。
+        applicationScope.launch {
+            runCatching { com.novelreader.core.crash.ExitInfoRecorder.record(this@NovelReaderApp) }
+        }
         container = AppContainer(this)
 
         // 夜间模式双向同步：老版本「全局夜间」与「小说页夜间」各存各的，可能出现

@@ -405,6 +405,8 @@ fun VideoPlayerScreen(
     // rememberUpdatedState：让 pointerInput(Unit) 的闭包读到最新值（v1.4.7.0）
     val currentIsLandscapeFullscreen by rememberUpdatedState(isLandscapeFullscreen)
     val currentVerticalSwipeSwitch by rememberUpdatedState(prefs.verticalSwipeSwitch)
+    // 竖屏 / 短视频的上下滑切集开关（v1.9.7.0，默认开启）
+    val currentPortraitSwipeSwitch by rememberUpdatedState(prefs.portraitSwipeSwitch)
 
     // 亮度读写
     fun currentBrightness(): Float {
@@ -543,10 +545,14 @@ fun VideoPlayerScreen(
                                         // 无条件生效，开关只决定中间 1/3 是否切集。
                                         val leftZone = dragStartX < size.width / 3f
                                         val rightZone = dragStartX >= size.width * 2f / 3f
-                                        // 竖屏 / 窗口态（含短剧竖屏）始终上下滑切集（v1.6.0.0）；
-                                        // 横屏只在开关开启时切集。
-                                        val switchByVertical =
-                                            !currentIsLandscapeFullscreen || currentVerticalSwipeSwitch
+                                        // 横屏与竖屏各有一个开关（v1.9.7.0）。
+                                        // v1.6.0.0 起竖屏是无条件切集的，用户要求给竖屏也做个开关，
+                                        // 默认开启；关掉之后竖屏上下滑不再切集（避免误触）。
+                                        val switchByVertical = if (currentIsLandscapeFullscreen) {
+                                            currentVerticalSwipeSwitch
+                                        } else {
+                                            currentPortraitSwipeSwitch
+                                        }
                                         if (currentIsLandscapeFullscreen && (leftZone || rightZone)) {
                                             val fraction = -totalDy / size.height
                                             if (leftZone) {

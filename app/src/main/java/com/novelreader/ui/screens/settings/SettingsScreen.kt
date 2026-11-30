@@ -149,6 +149,7 @@ fun SettingsScreen(
     val videoDoubleTapSeek by viewModel.videoDoubleTapSeek.collectAsState()
     val videoAutoNext by viewModel.videoAutoNext.collectAsState()
     val videoVerticalSwipeSwitch by viewModel.videoVerticalSwipeSwitch.collectAsState()
+    val videoPortraitSwipeSwitch by viewModel.videoPortraitSwipeSwitch.collectAsState()
     val videoPipEnabled by viewModel.videoPipEnabled.collectAsState()
     val videoAdFilter by viewModel.videoAdFilter.collectAsState()
     val videoBufferSeconds by viewModel.videoBufferSeconds.collectAsState()
@@ -1030,6 +1031,16 @@ fun SettingsScreen(
                 Switch(
                     checked = videoVerticalSwipeSwitch,
                     onCheckedChange = { viewModel.setVideoVerticalSwipeSwitch(it) },
+                )
+            }
+            // v1.9.7.0：竖屏也独立给个开关（短视频场景上下滑切集默认开着）
+            SettingRow(
+                title = "竖屏上下滑切集",
+                subtitle = "竖屏 / 短视频里上下滑切换上一集 / 下一集（默认开启，误触多可关掉）",
+            ) {
+                Switch(
+                    checked = videoPortraitSwipeSwitch,
+                    onCheckedChange = { viewModel.setVideoPortraitSwipeSwitch(it) },
                 )
             }
             SettingRow(

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.novelreader.data.database.SourceDao
 import com.novelreader.data.model.SourceEntity
+import com.novelreader.data.model.SourceSummary
 import com.novelreader.data.repository.SourceRepositoryImpl
 import com.novelreader.domain.model.SourceFileContent
 import com.novelreader.domain.model.SourceFormat
@@ -14,6 +15,7 @@ import com.novelreader.ui.screens.source.SourceManageViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -272,12 +274,34 @@ private class FakeSourceDao : SourceDao {
         flow.value = rows.values.toList()
     }
 
-    override fun observeAll(): Flow<List<SourceEntity>> = flow
+    private fun SourceEntity.toSummary(): SourceSummary = SourceSummary(
+        id = id,
+        name = name,
+        type = type,
+        version = version,
+        author = author,
+        desc = desc,
+        baseUrl = baseUrl,
+        format = format,
+        enabled = enabled,
+        createdAt = createdAt,
+        category = category,
+        groupName = groupName,
+        sortOrder = sortOrder,
+        rawLength = rawContent.length,
+    )
 
-    override suspend fun getAll(): List<SourceEntity> = rows.values.toList()
+    override fun observeSummaries(): Flow<List<SourceSummary>> =
+        flow.map { list -> list.map { it.toSummary() } }
 
-    override suspend fun getByType(type: String): List<SourceEntity> =
-        rows.values.filter { it.type == type }
+    override suspend fun summaries(): List<SourceSummary> =
+        rows.values.sortedByDescending { it.createdAt }.map { it.toSummary() }
+
+    override suspend fun summariesByType(type: String): List<SourceSummary> =
+        rows.values.filter { it.type == type }.sortedByDescending { it.createdAt }.map { it.toSummary() }
+
+    override suspend fun pageAll(limit: Int, offset: Int): List<SourceEntity> =
+        rows.values.sortedByDescending { it.createdAt }.drop(offset).take(limit)
 
     override suspend fun getById(id: String): SourceEntity? = rows[id]
 

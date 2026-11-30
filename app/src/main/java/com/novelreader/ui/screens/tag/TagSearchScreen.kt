@@ -1105,7 +1105,11 @@ fun TagSearchScreen(
                 // v1.9.0.3：nestedScroll 必须挂在这里。v1.8.9.8 从 LazyVerticalGrid 上删掉
                 // 之后说「只挂外层 Box」，但外层压根没挂过 —— 结果两边都没有，
                 // onPostScroll 从来没被调用，上滑自然永远不响应。
-                Box(Modifier.fillMaxSize().nestedScroll(swipeContinue)) {
+                // v1.9.7.3：滚动条**单独占一条窄栏**，不再叠在宫格上。
+                // 叠放时 52dp 触控带会压住最右一列，右列点击于是在滚动条 / 卡片之间
+                // 抢事件，实测左列能进详情、右列没反应；改成 Row 分区后两者互不重叠。
+                Row(Modifier.fillMaxSize().nestedScroll(swipeContinue)) {
+                    Box(Modifier.weight(1f)) {
                     // v1.9.0.1：关掉 overscroll。Android 12+ 的拉伸效果会把「列表已经到底、
                     // 用户还在往上推」的那段位移吃掉，nestedScroll 的 available 恒为 0，
                     // 上滑检测自然永远攒不满阈值。
@@ -1150,12 +1154,14 @@ fun TagSearchScreen(
                         }
                     }
                     }
-                    // 侧边滚动条（v1.8.2.0）：网格页翻到哪儿了看不出来
+                    }
+                    // 侧边滚动条占用独立窄栏（v1.9.7.4）：从 20dp 收到 12dp，
+                    // 滑块几乎贴着屏幕右缘，同时仍不与卡片重叠
                     com.novelreader.ui.components.VerticalScrollbar(
                         gridState = gridState,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 4.dp),
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        touchWidth = 8.dp,
+                        pressedTouchWidth = 12.dp,
                     )
                 }
             }
@@ -1186,7 +1192,9 @@ fun TagSearchScreen(
                             if (hasMore && total > 0 && last >= total - 3) viewModel.loadMore()
                         }
                 }
-                Box(Modifier.fillMaxSize().nestedScroll(swipeContinue)) {
+                // 列表态同样给滚动条留独立窄栏（v1.9.7.3）
+                Row(Modifier.fillMaxSize().nestedScroll(swipeContinue)) {
+                    Box(Modifier.weight(1f)) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         state = listState,
@@ -1215,11 +1223,12 @@ fun TagSearchScreen(
                             )
                         }
                     }
+                    }
                     com.novelreader.ui.components.VerticalScrollbar(
                         listState = listState,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 2.dp),
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        touchWidth = 8.dp,
+                        pressedTouchWidth = 12.dp,
                     )
                 }
             }

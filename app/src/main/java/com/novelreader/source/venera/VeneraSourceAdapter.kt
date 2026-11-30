@@ -13,6 +13,7 @@ import com.novelreader.domain.model.MediaItem
 import com.novelreader.domain.model.SourceAdapter
 import com.novelreader.domain.model.SourceInfo
 import com.novelreader.domain.model.SourceType
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Venera 源适配器。
@@ -40,6 +41,13 @@ class VeneraSourceAdapter(
      * **只放源脚本、不放图片**的 CDN。取不到返回 null，封面解析退回原行为。
      */
     private val siteBase: String? by lazy { extractSiteBase(code) }
+
+    /** 站点级封面请求头是否已注册过（v1.9.7.1，见 [registerCoverHeaders]） */
+    @Volatile
+    private var coverHeadersRegistered = false
+
+    /** 已经按真实图床 host 注册过的封面域名（v1.9.7.1，避免每条目重复写注册表） */
+    private val registeredCoverHosts = ConcurrentHashMap.newKeySet<String>()
 
     /**
      * 发现分类 = 源**自己声明的分类表**（v1.6.6.0；v1.7.0.0 改走真分类页）。
@@ -211,17 +219,20 @@ class VeneraSourceAdapter(
     }
 
     private fun toMediaItem(c: com.google.gson.JsonObject): MediaItem? {
+        registerCoverHeaders()
         val id = c.str("id")
         if (id.isNullOrBlank()) return null
         val extras = mutableMapOf<String, String>()
         itemTags(c)?.let { extras[com.novelreader.core.util.ItemTags.EXTRAS_TAGS] = it }
+        // v1.8.3.0：清洗封面（JS undefined 拼出的假地址要清空，见 CoverUrl）
+        // v1.9.6.1：改用 resolve —— 相对 / 协议相对封面用源站基址补全，
+        // 绝对地址（如 IP 图床）行为与 sanitize 完全一致
+        val cover = com.novelreader.core.util.CoverUrl.resolve(c.str("cover"), siteBase)
+        registerCoverHost(cover)
         return MediaItem(
             id = id,
             title = c.str("title").orEmpty(),
-            // v1.8.3.0：清洗封面（JS undefined 拼出的假地址要清空，见 CoverUrl）
-            // v1.9.6.1：改用 resolve —— 相对 / 协议相对封面用源站基址补全，
-            // 绝对地址（如漫蛙吧的 IP 图床）行为与 sanitize 完全一致
-            cover = com.novelreader.core.util.CoverUrl.resolve(c.str("cover"), siteBase),
+            cover = cover,
             author = c.str("subTitle")?.takeIf { it.isNotBlank() },
             desc = c.str("description")?.takeIf { it.isNotBlank() },
             type = SourceType.COMIC,
@@ -247,7 +258,55 @@ class VeneraSourceAdapter(
     private fun JsonObject?.textOrNull(key: String): String? =
         this?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() }
 
+    /**
+     * 站点级封面请求头兜底注册（v1.9.7.1）。
+     *
+     * 此前只有正文接口（`content`）把图床请求头注册进 [CoverHeaderRegistry]，
+     * 于是**首次**进列表 / 详情时封面请求拿不到源声明的 Referer，只能退化成
+     * 「图床自己根域」的 Referer —— 对只认站点页面的防盗链必然失败。
+     * 这里在解析列表 / 详情时按站点 host 补一份「站点 Referer + 浏览器 UA」，
+     * 同样用 [CoverHeaderRegistry.registerIfAbsent]，不覆盖正文阶段注册的精确头。
+     */
+    private fun registerCoverHeaders() {
+        if (coverHeadersRegistered) return
+        val base = siteBase ?: return
+        val host = runCatching { java.net.URI(base).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        coverHeadersRegistered = true
+        com.novelreader.core.image.CoverHeaderRegistry.registerIfAbsent(
+            host,
+            mapOf(
+                "Referer" to base,
+                "User-Agent" to com.novelreader.core.network.UserAgents.WEB,
+                "Accept" to "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            ),
+        )
+    }
+
+    /**
+     * 按**真实封面域名**注册请求头（v1.9.7.1）。
+     *
+     * 实测样本里漫画封面挂在独立 IP / 图床域名上，和站点主域毫无父子关系，
+     * 只按站点 host 注册根本命中不了（父域回退也失效）。解析出封面后把它的
+     * host 直接注册成「站点 Referer + 浏览器 UA」，站点只认自己页面的防盗链
+     * 就能过；已注册过的 host 不再重复写。
+     */
+    private fun registerCoverHost(cover: String?) {
+        if (cover.isNullOrBlank()) return
+        val host = runCatching { java.net.URI(cover).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        if (!registeredCoverHosts.add(host)) return
+        val base = siteBase ?: return
+        com.novelreader.core.image.CoverHeaderRegistry.register(
+            host,
+            mapOf(
+                "Referer" to base,
+                "User-Agent" to com.novelreader.core.network.UserAgents.WEB,
+                "Accept" to "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            ),
+        )
+    }
+
     override suspend fun detail(item: MediaItem): MediaItem {
+        registerCoverHeaders()
         val comicId = item.detailUrl.ifBlank { item.id }
         engine.putSource(key, code)
         val json = engine.call(key, "info", comicId)
@@ -257,9 +316,11 @@ class VeneraSourceAdapter(
         // v1.7.0.0：详情/搜索响应自带的作品题材标签（如包子漫画的 type_names）也带出来，
         // 详情页标签栏据此多一行分类，不用再去猜
         itemTags(obj)?.let { extras[com.novelreader.core.util.ItemTags.EXTRAS_TAGS] = it }
+        val cover = com.novelreader.core.util.CoverUrl.resolve(obj.str("cover"), siteBase) ?: item.cover
+        registerCoverHost(cover)
         return item.copy(
             title = obj.str("title")?.takeIf { it.isNotBlank() } ?: item.title,
-            cover = com.novelreader.core.util.CoverUrl.resolve(obj.str("cover"), siteBase) ?: item.cover,
+            cover = cover,
             author = obj.str("subTitle")?.takeIf { it.isNotBlank() } ?: item.author,
             desc = obj.str("description")?.takeIf { it.isNotBlank() } ?: item.desc,
             extras = extras,

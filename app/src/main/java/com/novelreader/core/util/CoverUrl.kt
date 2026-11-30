@@ -40,7 +40,17 @@ object CoverUrl {
      * 判定顺序：空 → JS undefined 痕迹 → 纯空值字面量 → 非 http(s)/file 协议。
      */
     fun sanitize(raw: String?): String? {
-        val url = raw?.trim().orEmpty()
+        // v1.9.7.0：先做「脏格式」归一，再判协议 —— 不少采集站返回的地址本身是能用的，
+        // 只是写法不干净，之前的严格判断会把它们一起丢掉，表现就是「这个源整排没图」：
+        // - HTML 转义：`?w=1&amp;h=2`（JSON 里被二次转义过）
+        // - 反斜杠：`https:\/\/img.xx.com\/1.jpg`（JS 字符串字面量直接透传）
+        // - URL 中间夹空格：`.../a b.jpg`（CDN 不认，必须先编码成 %20）
+        val url = raw
+            ?.replace("&amp;", "&")
+            ?.replace('\\', '/')
+            ?.trim()
+            ?.replace(" ", "%20")
+            .orEmpty()
         if (url.isEmpty()) return null
         val lower = url.lowercase()
         if (EMPTY_LITERALS.contains(lower)) return null

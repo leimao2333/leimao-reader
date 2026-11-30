@@ -306,6 +306,24 @@ object LegadoRuleEngine {
         }.getOrNull()
     }
 
+    /** 元素级 `{{规则}}` 模板：每个占位按当前章节 / 条目节点求值后原样拼回 */
+    private fun renderBraceTemplateOnElement(element: Element, rule: String, baseUrl: String): String? {
+        if (!rule.contains("{{")) return null
+        val tpl = runCatching { Regex("\\{\\{([^{}]+)\\}\\}") }.getOrNull() ?: return null
+        var replaced = false
+        val out = tpl.replace(rule) { m ->
+            replaced = true
+            val inner = m.groupValues[1].trim()
+            when {
+                inner.isEmpty() -> ""
+                inner.equals("baseUrl", ignoreCase = true) -> baseUrl
+                else -> variables[inner]
+                    ?: runCatching { extractFromElement(element, inner, baseUrl) }.getOrNull().orEmpty()
+            }
+        }
+        return if (replaced) out else null
+    }
+
     /**
      * 从单个元素按规则提取值（统一入口，支持 ## 正则、@css:、@ 链式）。
      */
@@ -333,6 +351,12 @@ object LegadoRuleEngine {
     /** 单条字段规则求值（不含 `||` 备选拆分） */
     private fun extractFromElementSingle(element: Element, rule: String, baseUrl: String): String? {
         if (rule.isBlank()) return element.text()
+
+        // `{{规则}}` 模板在**单个元素**上也要生效（v1.9.7.6）：
+        // 目录字段里常见 `https://site{{@@tag.a@href}}` 这种写法，此前只有整篇文档
+        // 的 extractFromDocument 支持模板，元素级字段会把整串当 CSS 选择器，
+        // 结果章节 URL 全是空串、正文永远加载不出来。
+        renderBraceTemplateOnElement(element, rule, baseUrl)?.let { return it }
 
         // `@put:{k:v}` 写入 / `@get:{k}` 回填（legado 变量机制，目录 URL 模板里常见）
         var raw = rule

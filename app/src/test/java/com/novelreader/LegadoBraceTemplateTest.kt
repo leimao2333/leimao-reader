@@ -1,6 +1,7 @@
 package com.novelreader
 
 import com.novelreader.source.legado.LegadoRuleEngine
+import org.jsoup.Jsoup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,6 +54,20 @@ class LegadoBraceTemplateTest {
         assertTrue("应包含第 1 张图，实际=$text", text.contains("https://cdn.example.com/1.jpg"))
         assertTrue("应包含第 3 张图，实际=$text", text.contains("https://cdn.example.com/3.jpg"))
         assertTrue("应渲染成 img 标签，实际=$text", text.contains("<img src="))
+    }
+
+    @Test
+    fun `元素级模板拼出章节地址`() {
+        // 目录字段规则是逐章节节点求值的，此前 {{}} 只在整篇文档上生效，
+        // 导致 `https://site{{@@tag.a@href}}` 被当 CSS 选择器 → 章节 URL 全空。
+        val li = Jsoup.parse("<li><a href=\"/127/127497/35630061.html\">第1章</a></li>")
+            .selectFirst("li")!!
+        val url = LegadoRuleEngine.extractFieldFromElement(
+            li,
+            "https://m.site-v1971.test{{@@tag.a@href}}",
+            "https://m.site-v1971.test/127/127497/",
+        )
+        assertEquals("https://m.site-v1971.test/127/127497/35630061.html", url)
     }
 
     @Test

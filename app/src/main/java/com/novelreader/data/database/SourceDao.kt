@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.novelreader.data.model.SourceEntity
+import com.novelreader.data.model.SourceSummary
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -14,14 +15,46 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface SourceDao {
 
-    @Query("SELECT * FROM sources ORDER BY createdAt DESC")
-    fun observeAll(): Flow<List<SourceEntity>>
+    /**
+     * 观察全部源（**不含** rawContent）。
+     *
+     * v1.9.7.0：这里原来是 `SELECT *`。`rawContent` 是整份源配置，几百个源时单次查询
+     * 结果超过 CursorWindow 的 2MB 上限，SQLite 截断后抛
+     * `Couldn't read row N, col M from CursorWindow`，且在 Room 的 Flow 协程里没人接，
+     * 直接崩掉进程。改为只取元信息 + `LENGTH(rawContent)`。
+     */
+    @Query(
+        "SELECT id, name, type, version, author, desc, baseUrl, format, enabled, " +
+            "createdAt, category, groupName, sortOrder, LENGTH(rawContent) AS rawLength " +
+            "FROM sources ORDER BY createdAt DESC"
+    )
+    fun observeSummaries(): Flow<List<SourceSummary>>
 
-    @Query("SELECT * FROM sources ORDER BY createdAt DESC")
-    suspend fun getAll(): List<SourceEntity>
+    /** 全量源摘要（一次性查询，同上不取 rawContent） */
+    @Query(
+        "SELECT id, name, type, version, author, desc, baseUrl, format, enabled, " +
+            "createdAt, category, groupName, sortOrder, LENGTH(rawContent) AS rawLength " +
+            "FROM sources ORDER BY createdAt DESC"
+    )
+    suspend fun summaries(): List<SourceSummary>
 
-    @Query("SELECT * FROM sources WHERE type = :type ORDER BY createdAt DESC")
-    suspend fun getByType(type: String): List<SourceEntity>
+    @Query(
+        "SELECT id, name, type, version, author, desc, baseUrl, format, enabled, " +
+            "createdAt, category, groupName, sortOrder, LENGTH(rawContent) AS rawLength " +
+            "FROM sources WHERE type = :type ORDER BY createdAt DESC"
+    )
+    suspend fun summariesByType(type: String): List<SourceSummary>
+
+    /**
+     * 分页读取完整实体（含 rawContent）。
+     *
+     * v1.9.7.0：启动恢复源时**不能**一次 `SELECT *` 读全表 —— 几百个源的配置加起来
+     * 超过 CursorWindow 的 2MB，SQLite 截断后抛 `Couldn't read row ... from CursorWindow`，
+     * 而且这条查询跑在启动路径上，一崩就是「打开就闪退 / 源全没了播放不了」。
+     * 现在按页取，每页只保证小于窗口上限。
+     */
+    @Query("SELECT * FROM sources ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun pageAll(limit: Int, offset: Int): List<SourceEntity>
 
     @Query("SELECT * FROM sources WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): SourceEntity?

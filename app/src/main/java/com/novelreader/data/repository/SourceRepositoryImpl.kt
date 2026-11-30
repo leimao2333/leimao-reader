@@ -2,6 +2,7 @@ package com.novelreader.data.repository
 
 import com.novelreader.data.database.SourceDao
 import com.novelreader.data.model.SourceEntity
+import com.novelreader.data.model.SourceSummary
 import com.novelreader.domain.model.SourceAdapter
 import com.novelreader.domain.model.SourceFormat
 import com.novelreader.domain.model.SourceInfo
@@ -41,7 +42,8 @@ class SourceRepositoryImpl(
 
     /** 观察所有源（响应式）；分组归属改动也会经这条 Flow 推给各搜索页 */
     override fun observeSources(): Flow<List<SourceInfo>> =
-        sourceDao.observeAll().map { list -> list.map { it.toDomain() } }
+        // v1.9.7.0：改用不含 rawContent 的投影，避免 CursorWindow 2MB 溢出导致闪退
+        sourceDao.observeSummaries().map { list -> list.map { it.toDomain() } }
 
     override suspend fun importSource(rawContent: String, fileName: String?): List<SourceInfo> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -172,15 +174,17 @@ class SourceRepositoryImpl(
         lastImportUpdated = 0
         lastImportDuplicates = 0
         if (candidates.isEmpty()) return candidates
-        val existing = runCatching { sourceDao.getAll() }.getOrDefault(emptyList())
+        // v1.9.7.0：用摘要查询（不含 rawContent），只比长度 —— 之前 `getAll()` 会把
+        // 全部源配置读进来，源一多就 CursorWindow 溢出闪退
+        val existing = runCatching { sourceDao.summaries() }.getOrDefault(emptyList())
         if (existing.isEmpty()) return candidates
 
         // 库里已有的「类型 + 名字 + 归一化站点」→ 该组最完整的那条
-        val bestOf = HashMap<String, SourceEntity>()
+        val bestOf = HashMap<String, com.novelreader.data.model.SourceSummary>()
         existing.forEach { e ->
             val key = dedupeKey(e.type, e.name, e.baseUrl) ?: return@forEach
             val prev = bestOf[key]
-            if (prev == null || e.rawContent.length > prev.rawContent.length) bestOf[key] = e
+            if (prev == null || e.rawLength > prev.rawLength) bestOf[key] = e
         }
 
         val out = ArrayList<ImportedSource>(candidates.size)
@@ -204,7 +208,7 @@ class SourceRepositoryImpl(
                 }
                 // 新包更完整 → 覆盖旧条目，但沿用旧 id，避免书架引用断裂；
                 // 用户手改的分组也要带过去，否则「更新一次源包，分组全丢」（v1.9.3.0）
-                c.rawContent.length > old.rawContent.length -> {
+                c.rawContent.length > old.rawLength -> {
                     out += c.copy(info = c.info.copy(id = old.id, groupName = old.groupName))
                     claimed += key
                     lastImportUpdated++
@@ -280,7 +284,7 @@ class SourceRepositoryImpl(
 
     /** 读出全部源并算出冗余 id（判重口径见 [SourceDedupe]） */
     private suspend fun duplicatedIds(): List<String>? = runCatching {
-        val all = sourceDao.getAll()
+        val all = sourceDao.summaries()
         com.novelreader.core.util.SourceDedupe.redundantIds(
             all.map { e ->
                 com.novelreader.core.util.SourceDedupe.Candidate(
@@ -289,7 +293,7 @@ class SourceRepositoryImpl(
                     name = e.name,
                     baseUrl = e.baseUrl,
                     enabled = e.enabled,
-                    rawLength = e.rawContent.length,
+                    rawLength = e.rawLength,
                     createdAt = e.createdAt,
                 )
             },
@@ -397,7 +401,18 @@ class SourceRepositoryImpl(
      */
     suspend fun restoreSources() {
         try {
-            val entities = sourceDao.getAll()
+            // v1.9.7.0：改为分页读取。一次 SELECT * 在几百个源时会超过 CursorWindow
+            // 的 2MB 上限并抛异常 —— 而这里正是启动恢复源的唯一入口，崩了就是
+            // 「打开就闪退、源全丢、视频播放不了」。每页 40 条，单页体积远低于上限。
+            val pageSize = 40
+            var offset = 0
+            val entities = ArrayList<com.novelreader.data.model.SourceEntity>()
+            while (true) {
+                val page = sourceDao.pageAll(pageSize, offset)
+                entities += page
+                if (page.size < pageSize) break
+                offset += pageSize
+            }
             entities.forEach { entity ->
                 // 仅在内存中不存在时恢复
                 if (sourceManager.getAdapter(entity.id) == null) {
@@ -456,6 +471,38 @@ fun SourceEntity.toDomain(): SourceInfo = SourceInfo(
     enabled = enabled,
     category = category.ifBlank {
         // 兼容旧数据：category 为空时动态分类
+        com.novelreader.source.category.SourceCategory.classify(
+            SourceInfo(id = id, name = name, type = SourceType.fromString(type) ?: SourceType.NOVEL, author = author, desc = desc, baseUrl = baseUrl)
+        )
+    },
+    groupName = groupName,
+    sortOrder = sortOrder,
+)
+
+/**
+ * SourceSummary -> SourceInfo（v1.9.7.0）。
+ *
+ * 列表 / 观察类查询走的是不含 rawContent 的投影，这里映射出来的 [SourceInfo]
+ * 与 [SourceEntity.toDomain] 完全一致 —— 领域模型本来就不持有源原文，
+ * 重建适配器时另有路径按 id 取。
+ */
+fun SourceSummary.toDomain(): SourceInfo = SourceInfo(
+    id = id,
+    name = name,
+    type = SourceType.fromString(type) ?: SourceType.NOVEL,
+    version = version,
+    author = author,
+    desc = desc,
+    baseUrl = baseUrl,
+    format = when (format) {
+        "js" -> SourceFormat.JS
+        "legado" -> SourceFormat.LEGADO
+        "venera" -> SourceFormat.VENERA
+        "moontv" -> SourceFormat.MOONTV
+        else -> SourceFormat.JSON
+    },
+    enabled = enabled,
+    category = category.ifBlank {
         com.novelreader.source.category.SourceCategory.classify(
             SourceInfo(id = id, name = name, type = SourceType.fromString(type) ?: SourceType.NOVEL, author = author, desc = desc, baseUrl = baseUrl)
         )

@@ -107,6 +107,14 @@ fun VideoDetailScreen(
 
     var descExpanded by remember(display.id) { mutableStateOf(false) }
 
+    // 选集排序（v1.9.7.0）：与播放页选集面板保持一致，只改**展示顺序**。
+    // 用 rememberSaveable 是因为详情页跳到播放页时会移出组合，普通 remember 会丢
+    //（同见上面 resumed 的注释）。集号与「上次看到」仍按原始顺序计算。
+    var reverseEpisodes by rememberSaveable(display.id) { mutableStateOf(false) }
+    val shownEpisodes = remember(episodes, reverseEpisodes) {
+        if (reverseEpisodes) episodes.asReversed() else episodes
+    }
+
     // 应用开启了 enableEdgeToEdge()，这里自绘顶栏必须自己让开系统栏，
     // 否则「返回 + 详情」会压在状态栏下面。
     Column(
@@ -339,6 +347,19 @@ fun VideoDetailScreen(
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f),
                     )
+                    // 正序 / 倒序切换（v1.9.7.0）
+                    if (episodes.size > 1) {
+                        Text(
+                            text = if (reverseEpisodes) "倒序" else "正序",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { reverseEpisodes = !reverseEpisodes }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                    }
                     if (wantsResume && resumeIndex >= 0) {
                         Text(
                             text = "上次看到 ${resumeIndex + 1}",
@@ -360,8 +381,13 @@ fun VideoDetailScreen(
                 }
             }
 
-            itemsIndexed(episodes, key = { i, ep -> "${ep.url}#$i" }) { index, episode ->
-                val isCurrent = index == resumeIndex
+            // key 用 url 而不是「url#下标」：倒序后下标会变，带下标的 key 会让每一行
+            // 都被当成新项重建（丢焦点、闪烁）
+            itemsIndexed(shownEpisodes, key = { _, ep -> ep.url }) { index, episode ->
+                // 倒序时把展示下标换回原始下标：集号与「上次看到」都用原序
+                val originalIndex =
+                    if (reverseEpisodes) episodes.size - 1 - index else index
+                val isCurrent = originalIndex == resumeIndex
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -371,7 +397,7 @@ fun VideoDetailScreen(
                 ) {
                     Text(
                         // 采集站有的线路「只有地址、没有集名」，回退成序号
-                        text = episode.title.ifBlank { "第 ${index + 1} 集" },
+                        text = episode.title.ifBlank { "第 ${originalIndex + 1} 集" },
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (isCurrent) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurface,

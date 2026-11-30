@@ -73,7 +73,19 @@ class BackupManager(
      * 本地 SAF 导出与 WebDav 上传共用；返回 (json, 统计)。
      */
     suspend fun serialize(): Pair<String, BackupStats> = withContext(Dispatchers.IO) {
-        val sources = database.sourceDao().getAll()
+        // v1.9.7.0：分页读源。备份需要 rawContent（完整源配置），但一次 SELECT *
+        // 在几百个源时会撑爆 CursorWindow 的 2MB 上限并抛异常，所以按页拼。
+        val sources = ArrayList<com.novelreader.data.model.SourceEntity>()
+        run {
+            val pageSize = 40
+            var offset = 0
+            while (true) {
+                val page = database.sourceDao().pageAll(pageSize, offset)
+                sources += page
+                if (page.size < pageSize) break
+                offset += pageSize
+            }
+        }
         // BookDao 无 getAll，取 observeAll 的首个值
         val books = database.bookDao().observeAll().first()
         val progress = database.progressDao().getAll()

@@ -55,7 +55,21 @@ object CrashHandler {
             appendLine()
             appendLine(Log.getStackTraceString(throwable))
         }
-        file.writeText(sb.toString())
+        val text = sb.toString()
+        file.writeText(text)
+
+        // v1.9.7.0：同时抄一份到**外部** crash 目录。
+        //
+        // 内部 files/crash/ 只有 debuggable 包或 root 才读得到，release 装上以后
+        // 这份日志等于写给自己看 —— 用户报「闪退」时仍然拿不到堆栈。
+        // Android/data/<pkg>/files/ 不需要权限就能 adb pull，排障才有闭环。
+        runCatching {
+            val ext = File(context.getExternalFilesDir(null) ?: return@runCatching, "crash")
+            if (!ext.exists()) ext.mkdirs()
+            File(ext, "crash-$ts.txt").writeText(text)
+            ext.listFiles()?.sortedByDescending { it.lastModified() }
+                ?.drop(MAX_FILES)?.forEach { it.delete() }
+        }.onFailure { Log.w(TAG, "写外部崩溃日志失败", it) }
 
         // 只保留最近 N 份，避免占空间
         listLogs(context).drop(MAX_FILES).forEach { it.delete() }

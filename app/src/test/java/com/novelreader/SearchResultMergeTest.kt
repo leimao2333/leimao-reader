@@ -100,4 +100,15 @@ class SearchResultMergeTest {
         assertEquals(1, out.size)
         assertEquals("s1", out.first().sourceId)
     }
+
+    @Test
+    fun `普通搜索累加器保留跨源同名结果`() {
+        // v1.9.8.2：普通搜索每条源结果都要留住，折叠交给 UI 分组卡。
+        // 收尾 reset(final) 若按标题去重，用户就会看到「结果突然少了几条」。
+        val acc = SearchResultMerge.Accumulator(collapseSameTitle = false)
+        acc.reset(listOf(item("s1", "1", "遮天")))
+        val out = acc.addAll(listOf(item("s2", "9", "遮天")))
+        assertEquals(2, out.size)
+        assertEquals(listOf("s1", "s2"), out.map { it.sourceId })
+    }
 }

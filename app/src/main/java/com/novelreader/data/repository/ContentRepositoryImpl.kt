@@ -208,7 +208,14 @@ class ContentRepositoryImpl(
         // Venera 源单次调用上限 60s、且全部源共用一个 WebView 实际串行，死源 / 被墙站点
         // 不设上限就把整轮搜索拖成分钟级。
         val perSourceTimeoutMs = 15_000L
-        val overallTimeoutMs = 45_000L
+        // 整体超时按「源数 / 并发数」动态放大（v1.9.8.2）：原来固定 45s，
+        // 源一多（实测 163 个、并发 12）并发槽还没轮完就被看门狗掐断，
+        // 表现为「搜索 / 换源搜不到全部书源」。每轮最坏 perSourceTimeoutMs，
+        // 再留 5s 收尾；极端源数封顶 10 分钟，避免彻底卡死。
+        val batches = (effectiveTotal + maxConcurrency - 1) / maxConcurrency
+        val overallTimeoutMs = (45_000L)
+            .coerceAtLeast(batches.toLong() * perSourceTimeoutMs + 5_000L)
+            .coerceAtMost(10 * 60_000L)
         // 结果容器：边搜边追加，搜索过程只做「增量去重」（轻量），
         // 排序/过滤只在最终统一做一次，避免每批结果都全量重排导致滚动卡顿。
         val results = mutableListOf<MediaItem>()
@@ -251,6 +258,14 @@ class ContentRepositoryImpl(
                 } else {
                     { batch -> FuzzyMatch.exactRank(batch, keyword) }
                 }
+            // v1.9.8.2：增量阶段就用与收尾完全相同的排序口径，避免最后一条源回来时
+            // 整张列表突然重排（用户观感是「结果跳了一下」）。排序是稳定排序。
+            val rankAll: (List<MediaItem>) -> List<MediaItem> = { list ->
+                val ranked = if (fuzzyEnabled) FuzzyMatch.rank(list, keyword)
+                else FuzzyMatch.exactRank(list, keyword)
+                if (effectiveAdultIds.isEmpty()) ranked
+                else ranked.sortedBy { it.sourceId in effectiveAdultIds }
+            }
             var received = 0
             for (msg in channel) {
                 val (sourceName, batch) = msg
@@ -271,7 +286,7 @@ class ContentRepositoryImpl(
                 received++
                 emit(
                     SearchState(
-                        results = results.toList(),
+                        results = rankAll(results),
                         searchedCount = received,
                         totalCount = effectiveTotal,
                         currentSource = sourceName,
@@ -288,14 +303,15 @@ class ContentRepositoryImpl(
             channel.close()
         }
 
-        // 最终结果：统一做一次排序 / 过滤（模糊=相似度降序，精准=书名归一化一致）
-        val rankedResults = if (fuzzyEnabled) {
+        // 最终收尾：口径与增量阶段一致，因此不会再出现「结果突然重排」
+        val finalResults = if (fuzzyEnabled) {
             FuzzyMatch.rank(results, keyword)
         } else {
             FuzzyMatch.exactRank(results, keyword)
+        }.let { ranked ->
+            if (effectiveAdultIds.isEmpty()) ranked
+            else ranked.sortedBy { it.sourceId in effectiveAdultIds }
         }
-        // v1.5.8.0：18+ 成人源的结果统一沉底（稳定排序，不打乱上面的匹配度顺序）
-        val finalResults = rankedResults.sortedBy { it.sourceId in effectiveAdultIds }
         emit(
             SearchState(
                 results = finalResults,
@@ -424,7 +440,10 @@ class ContentRepositoryImpl(
                     val parsed = runCatching {
                         GSON.fromJson(cached.json, Array<ChapterItem>::class.java)?.toList()
                     }.getOrNull()
-                    if (!parsed.isNullOrEmpty()) return@withContext parsed
+                    if (!parsed.isNullOrEmpty()) {
+                        // v1.9.8.2：老缓存里可能还有「卷名当章节」的目录，读出来时同样归一化
+                        return@withContext com.novelreader.core.util.ChapterListNormalizer.normalize(parsed)
+                    }
                 }
             }
 
@@ -443,6 +462,7 @@ class ContentRepositoryImpl(
                 .onSuccess { SourceErrorLog.clear(item.sourceId) }
                 .onFailure { SourceErrorLog.record(item.sourceId, "目录", it) }
                 .getOrDefault(emptyList())
+                .let { com.novelreader.core.util.ChapterListNormalizer.normalize(it) }
             // 只有真正拿到目录才写缓存：空结果写进去会让「源临时抽风」变成 30 分钟空目录
             if (result.isNotEmpty()) {
                 chapterListCache?.let { dao ->

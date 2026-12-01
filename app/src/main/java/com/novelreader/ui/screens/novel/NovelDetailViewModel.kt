@@ -35,6 +35,8 @@ class NovelDetailViewModel(
     private val chapterCacheRepository: com.novelreader.domain.repository.ChapterCacheRepository? = null,
     /** 书籍备注仓库（C7）；为 null 时详情页不展示备注入口（例如测试/预览环境） */
     private val bookNoteRepository: com.novelreader.data.repository.BookNoteRepository? = null,
+    /** 本地书库（v1.9.8.2）：详情页「目录规则」按钮切换分章规则 */
+    private val localBookStore: com.novelreader.core.local.LocalBookStore? = null,
 ) : ViewModel() {
 
     /** 详情信息 */
@@ -172,6 +174,9 @@ class NovelDetailViewModel(
                 // 用户点开只看到一句「该源未返回任何章节」，还得手点换源再等一轮全量搜索。
                 // 这里在目录为空时自动找一本同名且能取到目录的书，直接就地换过去。
                 if (allowAutoFallback && _chapters.value.isEmpty()) {
+                    // 目录已经回来了（就是 0 章），先解除「目录加载中…」（v1.9.8.3）：
+                    // 自动找可读源还要几秒，不能让按钮一直转圈，看起来像卡死。
+                    _loading.value = false
                     _notice.value = "当前源没有章节，正在自动查找可读源…"
                     val fallback = findReadableSource(detailed)
                     if (fallback != null) {
@@ -205,7 +210,9 @@ class NovelDetailViewModel(
         if (title.isBlank()) return null
         val results = mutableListOf<MediaItem>()
         runCatching {
-            withTimeoutOrNull(25_000L) {
+            // 兜底搜索限时 12 秒（v1.9.8.3）：这只是「0 章时顺手找一本」，
+            // 不能把详情页的加载态拖到二三十秒。
+            withTimeoutOrNull(12_000L) {
                 contentRepository.searchWithProgress(
                     type = SourceType.NOVEL,
                     keyword = title,
@@ -246,6 +253,47 @@ class NovelDetailViewModel(
         _changeSourceOpen.value = false
         _notice.value = "已切换到「${target.sourceName.ifBlank { target.title }}」"
         load(target)
+    }
+
+    // ===== 本地书目录规则（v1.9.8.2）=====
+
+    /** 是否本地书：只有本地书能切换分章规则 */
+    fun isLocalBook(item: MediaItem): Boolean =
+        item.sourceId.startsWith(com.novelreader.core.local.LocalBookStore.SOURCE_PREFIX)
+
+    /** 当前书使用的分章规则（导入时选中、或上次「目录规则」切换后写回的） */
+    fun localSplitRule(item: MediaItem): Pair<String, String> {
+        val store = localBookStore ?: return com.novelreader.core.local.ChapterSplitRules.AUTO to ""
+        val meta = store.getBook(
+            item.sourceId.removePrefix(com.novelreader.core.local.LocalBookStore.SOURCE_PREFIX),
+        ) ?: return com.novelreader.core.local.ChapterSplitRules.AUTO to ""
+        return meta.splitRuleId to meta.splitPattern
+    }
+
+    /**
+     * 切换本地书分章规则：重切目录 → 清旧缓存 → 原地刷新详情页目录。
+     */
+    fun resplitLocal(item: MediaItem, ruleId: String, pattern: String) {
+        val store = localBookStore ?: return
+        viewModelScope.launch {
+            val bookId = item.sourceId.removePrefix(com.novelreader.core.local.LocalBookStore.SOURCE_PREFIX)
+            runCatching { store.resplit(bookId, ruleId, pattern) }
+                .onSuccess { meta ->
+                    if (meta == null) {
+                        _notice.value = "找不到本地书文件"
+                        return@onSuccess
+                    }
+                    // 章节区间变了：旧章节缓存与导航层目录缓存都作废
+                    runCatching { chapterCacheRepository?.removeBooks(listOf(item)) }
+                    com.novelreader.ui.navigation.NavCache.clearChapters(item)
+                    load(item)
+                    val ruleName = com.novelreader.core.local.ChapterSplitRules.resolve(ruleId, pattern).name
+                    _notice.value = "已按「$ruleName」重新分章：${meta.chapterCount} 章"
+                }
+                .onFailure { e ->
+                    _notice.value = "重新分章失败：${e.message ?: "未知错误"}"
+                }
+        }
     }
 
     /** 取详情，返回带上详情阶段变量的条目（目录规则要用） */
@@ -505,7 +553,7 @@ class NovelDetailViewModel(
      * 总耗时可达数分钟，面板看起来像「永远没有结果」。
      *
      * 候选**增量刷新**：每完成一个源就刷新一次候选，不等全部搜完；
-     * 整体限时 60 秒——个别死源的挂起时间会超过单次读超时，不能陪它耗到底。
+     * 底层按源数动态给整体超时，外层只留 6 分钟兜底——旧写死 60 秒会让源多时搜不全。
      */
     private fun searchSameTitle() {
         val current = _detail.value ?: return
@@ -516,7 +564,8 @@ class NovelDetailViewModel(
             _changeSourceError.value = null
             _changeSourceProgress.value = null
             runCatching {
-                kotlinx.coroutines.withTimeoutOrNull(60_000) {
+                // 底层整体超时已按源数动态放大，这里只留一个更宽的兜底（v1.9.8.2）
+                kotlinx.coroutines.withTimeoutOrNull(360_000) {
                     contentRepository.searchWithProgress(
                         type = SourceType.NOVEL,
                         keyword = title,

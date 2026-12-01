@@ -128,7 +128,18 @@ data class ContentResult(
     val videoUrl: String? = null,
     /** 视频播放所需的额外请求头（防盗链等） */
     val videoHeaders: Map<String, String> = emptyMap(),
+    /**
+     * 源明确回绝时的人类可读原因（VIP / 付费 / 需登录，v1.9.8.3）。
+     *
+     * 非空表示「这一章源确实不给内容」，此时业务字段（[novelText] / [comicImages] /
+     * [videoUrl]）通常为空；阅读页据此展示具体提示，而不是笼统的「正文为空，可能源已失效」。
+     * 由 `core.text.PaywallDetector` 产出，见 `ContentResult.restricted`。
+     */
+    val restrictedReason: String? = null,
 ) {
+    /** 这一章是否被源回绝（VIP / 付费 / 登录墙） */
+    val isRestricted: Boolean get() = !restrictedReason.isNullOrBlank()
+
     companion object {
         fun novel(text: String) = ContentResult(novelText = text)
         fun comic(
@@ -138,6 +149,9 @@ data class ContentResult(
         ) = ContentResult(comicImages = images, comicHeaders = headers, comicImageScripts = scripts)
         fun video(url: String, headers: Map<String, String> = emptyMap()) =
             ContentResult(videoUrl = url, videoHeaders = headers)
+
+        /** 源回绝（VIP / 付费 / 需登录）：不带正文，只带原因 */
+        fun restricted(reason: String) = ContentResult(restrictedReason = reason)
     }
 }
 

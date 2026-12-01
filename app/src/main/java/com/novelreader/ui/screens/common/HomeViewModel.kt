@@ -83,6 +83,14 @@ class HomeViewModel(
     private val _homeHiddenRows = MutableStateFlow<Set<String>>(emptySet())
     val homeHiddenRows: StateFlow<Set<String>> = _homeHiddenRows.asStateFlow()
 
+    /** 上次选用的本地书分章规则 id（见 ChapterSplitRules，v1.9.8.0） */
+    private val _splitRuleId = MutableStateFlow(com.novelreader.core.local.ChapterSplitRules.AUTO)
+    val splitRuleId: StateFlow<String> = _splitRuleId.asStateFlow()
+
+    /** 上次输入的自定义分章正则（v1.9.8.0） */
+    private val _splitPattern = MutableStateFlow("")
+    val splitPattern: StateFlow<String> = _splitPattern.asStateFlow()
+
     init {
         preferencesManager?.let { pm ->
             viewModelScope.launch {
@@ -93,6 +101,13 @@ class HomeViewModel(
             }
             viewModelScope.launch {
                 pm.homeHiddenRowsFlow.collect { _homeHiddenRows.value = it }
+            }
+            // 分章规则：记住上次选择，下次导入默认沿用（v1.9.8.0）
+            viewModelScope.launch {
+                pm.localSplitRuleFlow.collect { _splitRuleId.value = it }
+            }
+            viewModelScope.launch {
+                pm.localSplitPatternFlow.collect { _splitPattern.value = it }
             }
         }
     }
@@ -113,11 +128,29 @@ class HomeViewModel(
         _importMessage.value = null
     }
 
-    /** 导入本地 TXT 书：解析章节 → 存入本地书库 → 加入书架（v1.2.0.0） */
-    fun importLocalBook(uri: android.net.Uri, displayName: String?) {
-        val store = localBookStore ?: return
+    // ===== 本地 TXT 分章规则（v1.9.8.0）=====
+
+    /** 记住用户选的分章规则（下次导入默认沿用） */
+    fun setSplitRule(ruleId: String, pattern: String = "") {
+        _splitRuleId.value = ruleId
+        _splitPattern.value = pattern
         viewModelScope.launch {
-            runCatching { store.import(uri, displayName) }
+            preferencesManager?.setLocalSplitRule(ruleId)
+            preferencesManager?.setLocalSplitPattern(pattern)
+        }
+    }
+
+    /** 导入本地 TXT 书：解析章节 → 存入本地书库 → 加入书架（v1.2.0.0；v1.9.8.0 支持分章规则） */
+    fun importLocalBook(
+        uri: android.net.Uri,
+        displayName: String?,
+        ruleId: String = com.novelreader.core.local.ChapterSplitRules.AUTO,
+        splitPattern: String = "",
+    ) {
+        val store = localBookStore ?: return
+        setSplitRule(ruleId, splitPattern)
+        viewModelScope.launch {
+            runCatching { store.importAuto(uri, displayName, ruleId, splitPattern) }
                 .onSuccess { meta ->
                     val adapter = com.novelreader.source.local.LocalBookAdapter(meta, store)
                     runCatching { bookRepository.addToBookshelf(adapter.item()) }

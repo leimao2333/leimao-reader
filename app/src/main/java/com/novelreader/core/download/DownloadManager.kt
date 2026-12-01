@@ -117,7 +117,8 @@ class DownloadManager(
 
     /** 下载小说正文（保存为 txt） */    private fun downloadNovel(item: MediaItem, content: ContentResult): File {
         val text = content.novelText
-            ?: throw IllegalStateException("正文内容为空")
+            // v1.9.8.3：源回绝（VIP / 付费 / 需登录）时说清原因，别只报「正文内容为空」
+            ?: throw IllegalStateException(content.restrictedReason ?: "正文内容为空")
         val dir = File(downloadRoot, "novel")
         val safeName = sanitize("${item.title}.txt")
         val file = File(dir, safeName)
@@ -129,7 +130,9 @@ class DownloadManager(
     /** 下载漫画（多张图片保存到以标题命名的目录） */
     private suspend fun downloadComic(item: MediaItem, content: ContentResult): File {
         val raw = content.comicImages ?: emptyList()
-        if (raw.isEmpty()) throw IllegalStateException("漫画图片为空")
+        if (raw.isEmpty()) {
+            throw IllegalStateException(content.restrictedReason ?: "漫画图片为空")
+        }
         val images = resolveLazy(item, raw)
         val dir = File(downloadRoot, "comic/${sanitize(item.title)}")
         dir.mkdirs()

@@ -53,7 +53,8 @@ class LocalBookAdapter(
 
     override suspend fun chapterList(item: MediaItem): List<ChapterItem> {
         val text = readText()
-        return store.parseChapters(text).mapIndexed { index, ch ->
+        // 用导入 / 重新分章时选中的规则切目录（默认仍是自动识别）
+        return store.parseChapters(text, meta.splitRuleId, meta.splitPattern).mapIndexed { index, ch ->
             // url 编码字符偏移区间："start-end"
             ChapterItem(
                 id = "${ch.start}-$ch.end",

@@ -70,6 +70,14 @@ class BookShelfViewModel(
     private val _columns = MutableStateFlow(3)
     val columns: StateFlow<Int> = _columns.asStateFlow()
 
+    /** 上次选用的分章规则 id（见 ChapterSplitRules，v1.9.8.0） */
+    private val _splitRuleId = MutableStateFlow(com.novelreader.core.local.ChapterSplitRules.AUTO)
+    val splitRuleId: StateFlow<String> = _splitRuleId.asStateFlow()
+
+    /** 上次输入的自定义分章正则（v1.9.8.0） */
+    private val _splitPattern = MutableStateFlow("")
+    val splitPattern: StateFlow<String> = _splitPattern.asStateFlow()
+
     // ===== 分组（v1.8.3.0 待办 #6：小说 / 漫画 / 视频分组完全分开） =====
 
     /** 当前分组 tab 对应的类型（null = 全部，合并三类分组名去重） */
@@ -178,6 +186,13 @@ class BookShelfViewModel(
             viewModelScope.launch {
                 prefs.bookshelfColumnsFlow.collect { _columns.value = it }
             }
+            // 分章规则：记住上次选择，下次导入默认沿用（v1.9.8.0）
+            viewModelScope.launch {
+                prefs.localSplitRuleFlow.collect { _splitRuleId.value = it }
+            }
+            viewModelScope.launch {
+                prefs.localSplitPatternFlow.collect { _splitPattern.value = it }
+            }
         }
     }
 
@@ -257,13 +272,33 @@ class BookShelfViewModel(
         }
     }
 
+    // ===== 本地 TXT 分章规则（v1.9.8.0）=====
+
+    /** 记住用户选的分章规则（下次导入默认沿用） */
+    fun setSplitRule(ruleId: String, pattern: String = "") {
+        _splitRuleId.value = ruleId
+        _splitPattern.value = pattern
+        viewModelScope.launch {
+            preferencesManager?.setLocalSplitRule(ruleId)
+            preferencesManager?.setLocalSplitPattern(pattern)
+        }
+    }
+
     /**
      * 导入本地 TXT 书（v1.2.0.0）：解析章节 → 存入本地书库 → 加入书架。
+     *
+     * v1.9.8.0 起支持指定分章规则（自动识别 / 内置正则 / 自定义正则）。
      */
-    fun importLocalBook(uri: android.net.Uri, displayName: String?) {
+    fun importLocalBook(
+        uri: android.net.Uri,
+        displayName: String?,
+        ruleId: String = com.novelreader.core.local.ChapterSplitRules.AUTO,
+        splitPattern: String = "",
+    ) {
         val store = localBookStore ?: return
+        setSplitRule(ruleId, splitPattern)
         viewModelScope.launch {
-            runCatching { store.import(uri, displayName) }
+            runCatching { store.importAuto(uri, displayName, ruleId, splitPattern) }
                 .onSuccess { meta ->
                     val adapter = com.novelreader.source.local.LocalBookAdapter(meta, store)
                     runCatching { bookRepository.addToBookshelf(adapter.item()) }
@@ -356,6 +391,38 @@ class BookShelfViewModel(
         viewModelScope.launch {
             val purger = shelfPurger
             if (purger != null) purger.purgeCacheOnly(items)
+        }
+    }
+
+    /**
+     * 重新分章（v1.9.8.0，仅本地书）。
+     *
+     * 已经导入的书不能重选规则就没有意义：这里按新规则重切目录、写回索引，
+     * 并作废旧目录与章节缓存，否则点进阅读还是老章节。
+     */
+    fun resplitLocalBook(item: MediaItem, ruleId: String, splitPattern: String) {
+        val store = localBookStore ?: return
+        setSplitRule(ruleId, splitPattern)
+        viewModelScope.launch {
+            val bookId = item.sourceId.removePrefix(com.novelreader.core.local.LocalBookStore.SOURCE_PREFIX)
+            runCatching { store.resplit(bookId, ruleId, splitPattern) }
+                .onSuccess { meta ->
+                    if (meta == null) {
+                        _importMessage.value = "重新分章失败：找不到这本本地书"
+                        return@onSuccess
+                    }
+                    // 目录变了：章节正文缓存与导航层目录缓存一并作废
+                    clearCacheBatch(listOf(item))
+                    com.novelreader.ui.navigation.NavCache.clearChapters(item)
+                    val key = itemKey(item)
+                    _lastChapterMap.value = _lastChapterMap.value - key
+                    _chapterCountMap.value = _chapterCountMap.value - key
+                    enrichChapterInfo(listOf(item))
+                    _importMessage.value = "已重新分章「${meta.title}」：共 ${meta.chapterCount} 章"
+                }
+                .onFailure { e ->
+                    _importMessage.value = "重新分章失败：${e.message ?: "未知错误"}"
+                }
         }
     }
 

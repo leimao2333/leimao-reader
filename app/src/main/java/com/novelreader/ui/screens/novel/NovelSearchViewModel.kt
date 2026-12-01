@@ -144,7 +144,13 @@ class NovelSearchViewModel(
     private val _loadingMore = MutableStateFlow(false)
     val loadingMore: StateFlow<Boolean> = _loadingMore.asStateFlow()
 
-    private val resultsAcc = com.novelreader.core.util.SearchResultMerge.Accumulator()
+    /**
+     * 普通搜索的累加器：只按 `sourceId:id` 去重，跨源同名书全部保留，
+     * 由 UI 的分组卡负责折叠。否则收尾 `reset(final)` 会悄悄丢掉一批结果（v1.9.8.2）。
+     */
+    private val resultsAcc = com.novelreader.core.util.SearchResultMerge.Accumulator(
+        collapseSameTitle = false,
+    )
 
     private var repeatPages = 0
 
@@ -338,8 +344,11 @@ class NovelSearchViewModel(
     }
 
     /**
-     * 搜索完成后，后台验证结果的章节数，把「0 章」（目录为空）的失效结果从列表剔除。
-     * 并发 3 路、逐个 item 调 chapterList；验证结果增量回写，不阻塞已展示的列表。
+     * 搜索完成后，后台预热每条结果的目录缓存（v1.9.8.2）。
+     *
+     * 旧版在这里把「0 章」结果从列表删掉，但很多源在反爬 / 临时故障时都会返回 0 章，
+     * 于是搜索结束后结果会莫名少掉一截，用户根本点不到那本书。现在只预热、
+     * **绝不改结果列表**：链接是否真失效，交给用户点进去后的详情页提示。
      */
     private fun verifyResults(results: List<com.novelreader.domain.model.MediaItem>) {
         verifyJob?.cancel()
@@ -349,23 +358,10 @@ class NovelSearchViewModel(
                 results.map { item ->
                     async {
                         semaphore.withPermit {
-                            // 单条验证 8s 有界超时：验证只是「剔除 0 章死链」的辅助手段，
-                            // 超时（null）视为「未验证」保留条目，只有明确拿到「0 章」才剔除。
-                            val chapters = runCatching {
+                            runCatching {
                                 kotlinx.coroutines.withTimeoutOrNull(8_000L) {
                                     contentRepository.chapterList(item)
                                 }
-                            }.getOrNull()
-                            if (chapters != null && chapters.isEmpty()) {
-                                // 该条目 0 章，从当前结果与翻页累加器里一起剔除。
-                                // 只删 UI 列表而不动累加器，下一页又会把死链写回来（v1.9.4.0）。
-                                val key = "${item.sourceId}|${item.id}"
-                                resultsAcc.removeByKey("${item.sourceId}:${item.id}")
-                                _state.value = _state.value.copy(
-                                    results = _state.value.results.filter {
-                                        "${it.sourceId}|${it.id}" != key
-                                    }
-                                )
                             }
                         }
                     }

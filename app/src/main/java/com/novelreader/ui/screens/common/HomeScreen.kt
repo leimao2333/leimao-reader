@@ -78,6 +78,7 @@ import com.novelreader.core.util.ShelfCompanionGroup
 import com.novelreader.domain.model.ChapterItem
 import com.novelreader.domain.model.MediaItem
 import com.novelreader.domain.model.SourceType
+import com.novelreader.ui.components.ChapterSplitRuleDialog
 import com.novelreader.ui.screens.bookshelf.BookGrid
 
 /**
@@ -125,6 +126,8 @@ fun HomeScreen(
             viewModel.dismissImportMessage()
         }
     }
+    // 待导入文件：选完文件先选分章规则，确认后再导入（v1.9.8.0）
+    var pendingImport by remember { mutableStateOf<Pair<android.net.Uri, String?>?>(null) }
     val txtPicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -135,8 +138,21 @@ fun HomeScreen(
                     if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
                 }
             }.getOrNull() ?: uri.lastPathSegment
-            viewModel.importLocalBook(uri, displayName)
+            pendingImport = uri to displayName
         }
+    }
+    val splitRuleId by viewModel.splitRuleId.collectAsState()
+    val splitPattern by viewModel.splitPattern.collectAsState()
+    pendingImport?.let { (uri, displayName) ->
+        ChapterSplitRuleDialog(
+            ruleId = splitRuleId,
+            customPattern = splitPattern,
+            onDismiss = { pendingImport = null },
+            onConfirm = { ruleId, pattern ->
+                pendingImport = null
+                viewModel.importLocalBook(uri, displayName, ruleId, pattern)
+            },
+        )
     }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val books by viewModel.books.collectAsState()

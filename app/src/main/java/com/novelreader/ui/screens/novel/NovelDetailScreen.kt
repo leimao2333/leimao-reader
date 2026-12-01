@@ -55,9 +55,11 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
+import com.novelreader.core.local.ChapterSplitRules
 import com.novelreader.domain.model.ChapterItem
 import com.novelreader.domain.model.MediaItem
 import com.novelreader.ui.components.BookMeta
+import com.novelreader.ui.components.ChapterSplitRuleDialog
 import com.novelreader.ui.components.CoverPlaceholderLetter
 import com.novelreader.ui.theme.adaptiveWidth
 import com.novelreader.ui.components.DetailTagBar
@@ -239,6 +241,26 @@ fun NovelDetailScreen(
     // 目录排序：false=正序，true=倒序（#28）
     var reverseChapters by rememberSaveable { mutableStateOf(false) }
 
+    // 目录规则（v1.9.8.2）：仅本地书可见，切换后原地重切目录
+    var showSplitRuleDialog by rememberSaveable { mutableStateOf(false) }
+    var splitRuleDraft by rememberSaveable { mutableStateOf(ChapterSplitRules.AUTO) }
+    var splitPatternDraft by rememberSaveable { mutableStateOf("") }
+    if (showSplitRuleDialog) {
+        ChapterSplitRuleDialog(
+            ruleId = splitRuleDraft,
+            customPattern = splitPatternDraft,
+            title = "目录规则",
+            confirmText = "应用并重新分章",
+            onDismiss = { showSplitRuleDialog = false },
+            onConfirm = { ruleId, pattern ->
+                showSplitRuleDialog = false
+                splitRuleDraft = ruleId
+                splitPatternDraft = pattern
+                viewModel.resplitLocal(item, ruleId, pattern)
+            },
+        )
+    }
+
     Box(modifier = Modifier
         .fillMaxSize()
         // 夜间模式跟随：本页是裸 Box（不是 Scaffold），不铺背景就会透出
@@ -365,6 +387,18 @@ fun NovelDetailScreen(
                             Spacer(Modifier.width(8.dp))
                             OutlinedButton(onClick = { reverseChapters = !reverseChapters }) {
                                 Text(if (reverseChapters) "倒序" else "正序")
+                            }
+                        }
+                        // 本地书：切分章规则（v1.9.8.2），不用退出去在书架里找
+                        if (viewModel.isLocalBook(item) && !chaptersPending) {
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(onClick = {
+                                val (ruleId, pattern) = viewModel.localSplitRule(item)
+                                splitRuleDraft = ruleId
+                                splitPatternDraft = pattern
+                                showSplitRuleDialog = true
+                            }) {
+                                Text("目录规则")
                             }
                         }
                     }

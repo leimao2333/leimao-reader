@@ -131,6 +131,12 @@ class PreferencesManager(private val context: Context) {
         /** 小说预缓存话数（向后预取接下来 N 章，0~10，默认 3；v1.6.0.0，v1.8.8.5 上限 5→10） */
         val KEY_NOVEL_PRELOAD_CHAPTERS = intPreferencesKey("novel_preload_chapters")
 
+        // ----- 本地 TXT 分章规则（v1.9.8.0）-----
+        /** 上次选用的分章规则 id（见 ChapterSplitRules），默认 auto */
+        val KEY_LOCAL_SPLIT_RULE = stringPreferencesKey("local_split_rule")
+        /** 上次输入的自定义分章正则（规则 id 为 custom 时生效） */
+        val KEY_LOCAL_SPLIT_PATTERN = stringPreferencesKey("local_split_pattern")
+
         /** 小说「未加入书架」提示开关（v1.8.3.0，默认开启） */
         val KEY_NOVEL_SHELF_PROMPT = booleanPreferencesKey("novel_shelf_prompt")
         /** 漫画「未加入书架」提示开关（v1.8.3.0，默认开启） */
@@ -1061,6 +1067,24 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setNovelReplaceRules(value: String) {
         context.dataStore.edit { it[KEY_NOVEL_REPLACE_RULES] = value }
+    }
+
+    // ===== 本地 TXT 分章规则（v1.9.8.0）=====
+
+    /** 上次选用的分章规则 id（默认 auto = 自动识别） */
+    val localSplitRuleFlow: Flow<String> = context.dataStore.data
+        .map { it[KEY_LOCAL_SPLIT_RULE] ?: com.novelreader.core.local.ChapterSplitRules.AUTO }
+
+    suspend fun setLocalSplitRule(value: String) {
+        context.dataStore.edit { it[KEY_LOCAL_SPLIT_RULE] = value }
+    }
+
+    /** 上次输入的自定义分章正则 */
+    val localSplitPatternFlow: Flow<String> = context.dataStore.data
+        .map { it[KEY_LOCAL_SPLIT_PATTERN] ?: "" }
+
+    suspend fun setLocalSplitPattern(value: String) {
+        context.dataStore.edit { it[KEY_LOCAL_SPLIT_PATTERN] = value }
     }
 
     // ===== WebDav 云备份（v1.3.8.0） =====

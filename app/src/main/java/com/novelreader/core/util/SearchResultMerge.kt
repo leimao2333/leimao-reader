@@ -42,7 +42,16 @@ object SearchResultMerge {
      * 每次都要给每部作品算标题身份键（正则 + 繁简转换），滚十几屏就是
      * 几十万次，主线程直接卡到 ANR。这里把身份键记在表里，追加是 O(本页条数)。
      */
-    class Accumulator {
+    class Accumulator(
+        /**
+         * 是否把跨源同名作品折叠成一行（v1.8.4.1 标签搜索口径）。
+         *
+         * 普通搜索请传 false：同名书来自不同源本来就是不同结果，UI 层
+         * [com.novelreader.ui.components.GroupedSearchResults] 会按标题分组展示，
+         * 在这里提前丢掉会让用户在搜索收尾时看到「结果莫名少了几条」。
+         */
+        private val collapseSameTitle: Boolean = true,
+    ) {
 
         private val byId = LinkedHashMap<String, MediaItem>()
 
@@ -79,6 +88,11 @@ object SearchResultMerge {
         fun addAll(items: List<MediaItem>): List<MediaItem> {
             items.forEach { item ->
                 val id = keyOf(item)
+                if (!collapseSameTitle) {
+                    // 普通搜索：只按 sourceId:id 去重，跨源同名全部保留
+                    byId[id] = item
+                    return@forEach
+                }
                 val titleKey = TagQuery.identityKey(item.title)
                 val owner = titleOwner[titleKey]
                 if (byId.containsKey(id)) {

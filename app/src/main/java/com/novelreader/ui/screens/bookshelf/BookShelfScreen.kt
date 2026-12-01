@@ -83,6 +83,7 @@ import com.novelreader.domain.model.ChapterItem
 import com.novelreader.domain.model.MediaItem
 import com.novelreader.domain.model.SourceType
 import com.novelreader.domain.repository.ReadingProgress
+import com.novelreader.ui.components.ChapterSplitRuleDialog
 import com.novelreader.ui.components.CoverPlaceholderLetter
 
 /**
@@ -134,6 +135,8 @@ fun BookShelfScreen(
 
     // 本地 TXT 文件选择器（SAF）
     val context = androidx.compose.ui.platform.LocalContext.current
+    // 待导入文件：选完文件先选分章规则，确认后再导入（v1.9.8.0）
+    var pendingImport by remember { mutableStateOf<Pair<android.net.Uri, String?>?>(null) }
     val txtPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -145,8 +148,39 @@ fun BookShelfScreen(
                     if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
                 }
             }.getOrNull() ?: uri.lastPathSegment
-            viewModel.importLocalBook(uri, displayName)
+            pendingImport = uri to displayName
         }
+    }
+
+    // 分章规则选择（v1.9.8.0）：本地 TXT 排版差异大，导入前让用户确认规则
+    val splitRuleId by viewModel.splitRuleId.collectAsState()
+    val splitPattern by viewModel.splitPattern.collectAsState()
+    pendingImport?.let { (uri, displayName) ->
+        ChapterSplitRuleDialog(
+            ruleId = splitRuleId,
+            customPattern = splitPattern,
+            onDismiss = { pendingImport = null },
+            onConfirm = { ruleId, pattern ->
+                pendingImport = null
+                viewModel.importLocalBook(uri, displayName, ruleId, pattern)
+            },
+        )
+    }
+
+    // 已导入的本地书重新分章（v1.9.8.0）
+    var resplitTarget by remember { mutableStateOf<MediaItem?>(null) }
+    resplitTarget?.let { target ->
+        ChapterSplitRuleDialog(
+            ruleId = splitRuleId,
+            customPattern = splitPattern,
+            title = "重新分章：${target.title}",
+            confirmText = "重新分章",
+            onDismiss = { resplitTarget = null },
+            onConfirm = { ruleId, pattern ->
+                resplitTarget = null
+                viewModel.resplitLocalBook(target, ruleId, pattern)
+            },
+        )
     }
 
     // ===== 本地漫画导入（D20）：CBZ 压缩包 / 图片文件夹 =====
@@ -479,6 +513,12 @@ fun BookShelfScreen(
                                 }
                             },
                         ) { Text("清缓存") }
+                        // 重新分章只对单本本地书开放：规则重切后章节区间全变，批量无意义
+                        targets.singleOrNull()
+                            ?.takeIf { it.sourceId.startsWith(com.novelreader.core.local.LocalBookStore.SOURCE_PREFIX) }
+                            ?.let { local ->
+                                TextButton(onClick = { resplitTarget = local }) { Text("重新分章") }
+                            }
                         TextButton(
                             enabled = targets.isNotEmpty(),
                             onClick = { pendingDelete = targets },

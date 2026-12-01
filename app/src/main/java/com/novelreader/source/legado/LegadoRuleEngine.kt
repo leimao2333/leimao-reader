@@ -41,6 +41,9 @@ object LegadoRuleEngine {
     /** legado 索引区间语法（如 `1:6`、`-3:-1`） */
     private val RANGE_REGEX = Regex("-?\\d+:-?\\d+")
 
+    /** `<js>...</js>` 尾部 JS 段（预编译：目录逐章渲染时会被调用成百上千次） */
+    private val JS_SUFFIX_BLOCK = Regex("<js>([\\s\\S]*?)</js>", RegexOption.IGNORE_CASE)
+
     // ===== legado 变量表：`@put:{k:v}` 写入 / `@get:{k}` 读取 =====
 
     /**
@@ -839,7 +842,7 @@ object LegadoRuleEngine {
      * 返回 (前置规则, JS 代码)；没有 JS 段时返回 null。
      */
     fun splitJsSuffixLegado(expr: String): Pair<String, String>? {
-        val block = Regex("<js>([\\s\\S]*?)</js>", RegexOption.IGNORE_CASE).find(expr)
+        val block = JS_SUFFIX_BLOCK.find(expr)
         if (block != null) {
             val pre = expr.removeRange(block.range).trim()
             return pre to block.groupValues[1]

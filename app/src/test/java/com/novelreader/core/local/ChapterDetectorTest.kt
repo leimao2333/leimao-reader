@@ -50,13 +50,58 @@ class ChapterDetectorTest {
     }
 
     @Test
-    fun `卷一 第X节 第X回 都能识别`() {
+    fun `第X节 第X回 能识别 卷不参与章节`() {
         val text = "卷一 风起\n正文\n第二节 山雨\n正文\n第三回 重逢\n正文"
         val marks = ChapterDetector.detect(text)
+        // 有章级标记时，「卷一」只是卷头，不能当章节（否则整本书只有几卷）
+        assertEquals(2, marks.size)
+        assertEquals("第二节 山雨", marks[0].title)
+        assertEquals("第三回 重逢", marks[1].title)
+    }
+
+    @Test
+    fun `只有分卷时回退到卷当章节`() {
+        val text = "第一卷 风起\n正文\n第二卷 云涌\n正文"
+        val marks = ChapterDetector.detect(text)
+        assertEquals(2, marks.size)
+        assertEquals("第一卷 风起", marks[0].title)
+        assertEquals("第二卷 云涌", marks[1].title)
+    }
+
+    @Test
+    fun `分卷加数字编号章 优先按章切分`() {
+        // 回归：真实排版「第一卷 / 01 我说三句话 / 02 ……」
+        val text = "第一卷 也无风雨也无晴\n01 我说三句话\n正文\n02 另一句\n正文\n" +
+            "第二卷 料峭春风吹酒醒\n01 又一句\n正文"
+        val marks = ChapterDetector.detect(text)
         assertEquals(3, marks.size)
-        assertEquals("卷一 风起", marks[0].title)
-        assertEquals("第二节 山雨", marks[1].title)
-        assertEquals("第三回 重逢", marks[2].title)
+        assertEquals("01 我说三句话", marks[0].title)
+        assertEquals("02 另一句", marks[1].title)
+        assertEquals("01 又一句", marks[2].title)
+    }
+
+    // ------------------------------------------------------------------
+    // 补充规则集（常见阅读器的分章正则）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `大写数字章节 第壹章 由补充规则识别`() {
+        val marks = ChapterDetector.detect("第壹章 开端\n内容如下。\n第贰章 深入\n内容如下。")
+        assertEquals(2, marks.size)
+        assertEquals("第壹章 开端", marks[0].title)
+    }
+
+    @Test
+    fun `正文开头的章节名 由补充规则识别`() {
+        val marks = ChapterDetector.detect("正文 初见\n内容如下。\n正文 再会\n内容如下。")
+        assertEquals(2, marks.size)
+        assertEquals("正文 初见", marks[0].title)
+    }
+
+    @Test
+    fun `行首数字加分隔符 由补充规则识别`() {
+        val marks = ChapterDetector.detect("12：\n内容如下。\n13：\n内容如下。")
+        assertEquals(2, marks.size)
     }
 
     @Test

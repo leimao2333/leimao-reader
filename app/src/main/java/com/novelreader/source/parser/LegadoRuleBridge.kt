@@ -353,11 +353,29 @@ internal class LegadoBridgeJsonAdapter(
                     } else {
                         LegadoRuleBridge.extract(body, rule.text, ruleSet.baseUrl).orEmpty()
                     }
-                    ContentResult.novel(HtmlSelectorEngine.removeElements(raw, rule.remove))
+                    val cleaned = HtmlSelectorEngine.removeElements(raw, rule.remove)
+                    // v1.9.8.3：空正文 + 「VIP / 付费 / 请登录」话术 → 明确报受限，别当源失效
+                    val kind = com.novelreader.core.text.PaywallDetector.detect(cleaned, body)
+                    if (kind != null) {
+                        ContentResult.restricted(com.novelreader.core.text.PaywallDetector.message(kind))
+                    } else {
+                        ContentResult.novel(cleaned)
+                    }
                 }
-                rule.images != null -> ContentResult.comic(
-                    LegadoRuleBridge.extractStringList(body, rule.images, ruleSet.baseUrl).mapNotNull { abs(it) },
-                )
+                rule.images != null -> {
+                    val images = LegadoRuleBridge.extractStringList(body, rule.images, ruleSet.baseUrl)
+                        .mapNotNull { abs(it) }
+                    val kind = if (images.isEmpty()) {
+                        com.novelreader.core.text.PaywallDetector.detect(null, body)
+                    } else {
+                        null
+                    }
+                    if (kind != null) {
+                        ContentResult.restricted(com.novelreader.core.text.PaywallDetector.message(kind))
+                    } else {
+                        ContentResult.comic(images)
+                    }
+                }
                 rule.videoUrl != null -> {
                     val video = LegadoRuleBridge.extract(body, rule.videoUrl, ruleSet.baseUrl).orEmpty()
                     ContentResult.video(abs(video) ?: video, rule.headers)

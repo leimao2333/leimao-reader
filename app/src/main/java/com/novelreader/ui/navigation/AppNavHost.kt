@@ -81,11 +81,16 @@ fun AppNavHost(
 ) {
     val navController = rememberNavController()
 
+    // 导航防抖（v1.9.8.2）：连点卡片时同一个页面只入栈一次。
+    // 卡片点击是「先加载目录再导航」，加载中连点会触发多次回调，此前会把详情页/阅读页
+    // 连续压进导航栈，返回要退好几层。这里统一走 SafeNavigator。
+    val nav = androidx.compose.runtime.remember(navController) { SafeNavigator(navController) }
+
     // C16：首启判定。DataStore 异步读取，先用 true 起步避免首帧闪引导页；
     // 读到 false 时跳一次引导页（onDone 写回 true 后不会重复触发）。
     val onboardingDone by container.preferencesManager.onboardingDoneFlow.collectAsState(initial = true)
     androidx.compose.runtime.LaunchedEffect(onboardingDone) {
-        if (!onboardingDone) navController.navigate(Routes.ONBOARDING) {
+        if (!onboardingDone) nav.navigate(Routes.ONBOARDING) {
             launchSingleTop = true
         }
     }
@@ -94,9 +99,9 @@ fun AppNavHost(
     androidx.compose.runtime.LaunchedEffect(initialNovelSearchKeyword) {
         if (!initialNovelSearchKeyword.isNullOrBlank()) {
             when (initialSearchType.lowercase()) {
-                "comic" -> navController.navigate(Routes.comicSearch(initialNovelSearchKeyword))
-                "video" -> navController.navigate(Routes.videoSearch(initialNovelSearchKeyword))
-                else -> navController.navigate(Routes.novelSearch(initialKeyword = initialNovelSearchKeyword))
+                "comic" -> nav.navigate(Routes.comicSearch(initialNovelSearchKeyword))
+                "video" -> nav.navigate(Routes.videoSearch(initialNovelSearchKeyword))
+                else -> nav.navigate(Routes.novelSearch(initialKeyword = initialNovelSearchKeyword))
             }
         }
     }
@@ -107,7 +112,7 @@ fun AppNavHost(
         val pending by incomingPdf.collectAsState()
         androidx.compose.runtime.LaunchedEffect(pending) {
             val target = pending ?: return@LaunchedEffect
-            navController.navigate(Routes.pdfViewer(target.fileUri, target.title))
+            nav.navigate(Routes.pdfViewer(target.fileUri, target.title))
             onIncomingPdfConsumed()
         }
     }
@@ -150,9 +155,9 @@ fun AppNavHost(
             val scope = androidx.compose.runtime.rememberCoroutineScope()
             HomeScreen(
                 viewModel = homeViewModel,
-                onOpenNovelItem = { item -> navController.navigate(Routes.novelDetail(item)) },
-                onOpenComicItem = { item -> navController.navigate(Routes.comicDetail(item)) },
-                onOpenVideoItem = { item -> navController.navigate(Routes.videoDetail(item)) },
+                onOpenNovelItem = { item -> nav.navigate(Routes.novelDetail(item)) },
+                onOpenComicItem = { item -> nav.navigate(Routes.comicDetail(item)) },
+                onOpenVideoItem = { item -> nav.navigate(Routes.videoDetail(item)) },
                 onOpenShortDrama = { item ->
                     // 短剧直达竖屏播放：先拉目录（首个线路），空则退回详情页
                     scope.launch {
@@ -160,44 +165,44 @@ fun AppNavHost(
                             container.contentRepository.chapterList(item)
                         }.getOrDefault(emptyList())
                         if (chapters.isEmpty()) {
-                            navController.navigate(Routes.videoDetail(item))
+                            nav.navigate(Routes.videoDetail(item))
                         } else {
                             NavCache.putChapters(item, chapters)
-                            navController.navigate(Routes.videoPlayer(item, 0))
+                            nav.navigate(Routes.videoPlayer(item, 0))
                         }
                     }
                 },
-                onOpenSources = { navController.navigate(Routes.SOURCE_MANAGE) },
-                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                onOpenNovelSearch = { navController.navigate(Routes.novelSearch()) },
-                onOpenComicSearch = { navController.navigate(Routes.comicSearch()) },
-                onOpenVideoSearch = { navController.navigate(Routes.videoSearch()) },
-                onOpenRss = { navController.navigate(Routes.RSS) },
-                onOpenHistory = { navController.navigate(Routes.HISTORY) },
-                onOpenNovelBookCity = { navController.navigate(Routes.NOVEL_BOOK_CITY) },
-                onOpenComicBookCity = { navController.navigate(Routes.COMIC_BOOK_CITY) },
-                onOpenRank = { navController.navigate(Routes.BOOK_RANK) },
-                onOpenTagSearch = { type, tag -> navController.navigate(Routes.tagSearch(type, tag)) },
+                onOpenSources = { nav.navigate(Routes.SOURCE_MANAGE) },
+                onOpenSettings = { nav.navigate(Routes.SETTINGS) },
+                onOpenNovelSearch = { nav.navigate(Routes.novelSearch()) },
+                onOpenComicSearch = { nav.navigate(Routes.comicSearch()) },
+                onOpenVideoSearch = { nav.navigate(Routes.videoSearch()) },
+                onOpenRss = { nav.navigate(Routes.RSS) },
+                onOpenHistory = { nav.navigate(Routes.HISTORY) },
+                onOpenNovelBookCity = { nav.navigate(Routes.NOVEL_BOOK_CITY) },
+                onOpenComicBookCity = { nav.navigate(Routes.COMIC_BOOK_CITY) },
+                onOpenRank = { nav.navigate(Routes.BOOK_RANK) },
+                onOpenTagSearch = { type, tag -> nav.navigate(Routes.tagSearch(type, tag)) },
                 onContinueReading = { item, chapters, target ->
                     NavCache.putChapters(item, chapters)
                     val index = target?.index?.coerceAtLeast(0) ?: 0
                     if (chapters.isEmpty() || target == null) {
                         when (item.type) {
                             com.novelreader.domain.model.SourceType.NOVEL ->
-                                navController.navigate(Routes.novelDetail(item))
+                                nav.navigate(Routes.novelDetail(item))
                             com.novelreader.domain.model.SourceType.COMIC ->
-                                navController.navigate(Routes.comicDetail(item))
+                                nav.navigate(Routes.comicDetail(item))
                             com.novelreader.domain.model.SourceType.VIDEO ->
-                                navController.navigate(Routes.videoDetail(item))
+                                nav.navigate(Routes.videoDetail(item))
                         }
                     } else {
                         when (item.type) {
                             com.novelreader.domain.model.SourceType.NOVEL ->
-                                navController.navigate(Routes.novelReader(item, index))
+                                nav.navigate(Routes.novelReader(item, index))
                             com.novelreader.domain.model.SourceType.COMIC ->
-                                navController.navigate(Routes.comicReader(item, index))
+                                nav.navigate(Routes.comicReader(item, index))
                             com.novelreader.domain.model.SourceType.VIDEO ->
-                                navController.navigate(Routes.videoPlayer(item, index))
+                                nav.navigate(Routes.videoPlayer(item, index))
                         }
                     }
                 },
@@ -235,10 +240,10 @@ fun AppNavHost(
                 onItemClick = { item ->
                     when (type) {
                         com.novelreader.domain.model.SourceType.COMIC ->
-                            navController.navigate(Routes.comicDetail(item))
+                            nav.navigate(Routes.comicDetail(item))
                         com.novelreader.domain.model.SourceType.VIDEO ->
-                            navController.navigate(Routes.videoDetail(item))
-                        else -> navController.navigate(Routes.novelDetail(item))
+                            nav.navigate(Routes.videoDetail(item))
+                        else -> nav.navigate(Routes.novelDetail(item))
                     }
                 },
                 onBack = { navController.popBackStack() },
@@ -254,10 +259,10 @@ fun AppNavHost(
             )
             NovelBookCityScreen(
                 viewModel = viewModel,
-                onItemClick = { item -> navController.navigate(Routes.novelDetail(item)) },
+                onItemClick = { item -> nav.navigate(Routes.novelDetail(item)) },
                 // 题材入口复用现有 TAG_SEARCH 路由，不新建跳转逻辑
                 onTagClick = { tag ->
-                    navController.navigate(
+                    nav.navigate(
                         Routes.tagSearch(com.novelreader.domain.model.SourceType.NOVEL, tag)
                     )
                 },
@@ -274,9 +279,9 @@ fun AppNavHost(
                 viewModel = viewModel,
                 title = "排行榜",
                 initialSection = 0,
-                onItemClick = { item -> navController.navigate(Routes.novelDetail(item)) },
+                onItemClick = { item -> nav.navigate(Routes.novelDetail(item)) },
                 onTagClick = { tag ->
-                    navController.navigate(
+                    nav.navigate(
                         Routes.tagSearch(com.novelreader.domain.model.SourceType.NOVEL, tag)
                     )
                 },
@@ -315,9 +320,9 @@ fun AppNavHost(
                 title = "漫画书城",
                 // D29：分类分区用漫画题材词表（复用同一套分类导航框架）
                 genres = com.novelreader.core.util.ComicGenres.ALL,
-                onItemClick = { item -> navController.navigate(Routes.comicDetail(item)) },
+                onItemClick = { item -> nav.navigate(Routes.comicDetail(item)) },
                 onTagClick = { tag ->
-                    navController.navigate(
+                    nav.navigate(
                         Routes.tagSearch(com.novelreader.domain.model.SourceType.COMIC, tag)
                     )
                 },
@@ -350,21 +355,21 @@ fun AppNavHost(
                         // 无章节/无进度，回详情页
                         when (item.type) {
                             com.novelreader.domain.model.SourceType.NOVEL ->
-                                navController.navigate(Routes.novelDetail(item))
+                                nav.navigate(Routes.novelDetail(item))
                             com.novelreader.domain.model.SourceType.COMIC ->
-                                navController.navigate(Routes.comicDetail(item))
+                                nav.navigate(Routes.comicDetail(item))
                             com.novelreader.domain.model.SourceType.VIDEO ->
-                                navController.navigate(Routes.videoDetail(item))
+                                nav.navigate(Routes.videoDetail(item))
                         }
                     } else {
                         // 有进度章节，直达阅读/播放
                         when (item.type) {
                             com.novelreader.domain.model.SourceType.NOVEL ->
-                                navController.navigate(Routes.novelReader(item, index))
+                                nav.navigate(Routes.novelReader(item, index))
                             com.novelreader.domain.model.SourceType.COMIC ->
-                                navController.navigate(Routes.comicReader(item, index))
+                                nav.navigate(Routes.comicReader(item, index))
                             com.novelreader.domain.model.SourceType.VIDEO ->
-                                navController.navigate(Routes.videoPlayer(item, index))
+                                nav.navigate(Routes.videoPlayer(item, index))
                         }
                     }
                 },
@@ -403,10 +408,10 @@ fun AppNavHost(
                 onItemClick = { item ->
                     when (type) {
                         com.novelreader.domain.model.SourceType.COMIC ->
-                            navController.navigate(Routes.comicDetail(item))
+                            nav.navigate(Routes.comicDetail(item))
                         com.novelreader.domain.model.SourceType.VIDEO ->
-                            navController.navigate(Routes.videoDetail(item))
-                        else -> navController.navigate(Routes.novelDetail(item))
+                            nav.navigate(Routes.videoDetail(item))
+                        else -> nav.navigate(Routes.novelDetail(item))
                     }
                 },
                 onBack = { navController.popBackStack() },
@@ -443,11 +448,11 @@ fun AppNavHost(
                             // 拉不到目录则退回详情页
                             when (r.type) {
                                 com.novelreader.domain.model.SourceType.NOVEL ->
-                                    navController.navigate(Routes.novelDetail(item))
+                                    nav.navigate(Routes.novelDetail(item))
                                 com.novelreader.domain.model.SourceType.COMIC ->
-                                    navController.navigate(Routes.comicDetail(item))
+                                    nav.navigate(Routes.comicDetail(item))
                                 com.novelreader.domain.model.SourceType.VIDEO ->
-                                    navController.navigate(Routes.videoDetail(item))
+                                    nav.navigate(Routes.videoDetail(item))
                             }
                             return@launch
                         }
@@ -463,11 +468,11 @@ fun AppNavHost(
                         val pos = target.coerceIn(0, chapters.size - 1)
                         when (r.type) {
                             com.novelreader.domain.model.SourceType.NOVEL ->
-                                navController.navigate(Routes.novelReader(item, pos))
+                                nav.navigate(Routes.novelReader(item, pos))
                             com.novelreader.domain.model.SourceType.COMIC ->
-                                navController.navigate(Routes.comicReader(item, pos))
+                                nav.navigate(Routes.comicReader(item, pos))
                             com.novelreader.domain.model.SourceType.VIDEO ->
-                                navController.navigate(Routes.videoPlayer(item, pos))
+                                nav.navigate(Routes.videoPlayer(item, pos))
                         }
                     }
                 },
@@ -489,7 +494,7 @@ fun AppNavHost(
             )
             SourceManageScreen(
                 viewModel = viewModel,
-                onImport = { navController.navigate(Routes.SOURCE_IMPORT) },
+                onImport = { nav.navigate(Routes.SOURCE_IMPORT) },
                 onBack = { navController.popBackStack() },
             )
         }
@@ -531,10 +536,10 @@ fun AppNavHost(
             SettingsScreen(
                 viewModel = viewModel,
                 onBack = { navController.popBackStack() },
-                onOpenChangelog = { navController.navigate(Routes.CHANGELOG) },
-                onOpenCacheManage = { navController.navigate(Routes.CACHE_MANAGE) },
-                onOpenSourceImport = { navController.navigate(Routes.SOURCE_IMPORT) },
-                onOpenSourceManage = { navController.navigate(Routes.SOURCE_MANAGE) },
+                onOpenChangelog = { nav.navigate(Routes.CHANGELOG) },
+                onOpenCacheManage = { nav.navigate(Routes.CACHE_MANAGE) },
+                onOpenSourceImport = { nav.navigate(Routes.SOURCE_IMPORT) },
+                onOpenSourceManage = { nav.navigate(Routes.SOURCE_MANAGE) },
             )
         }
 
@@ -578,12 +583,12 @@ fun AppNavHost(
             com.novelreader.ui.screens.rss.RssScreen(
                 viewModel = viewModel,
                 onOpenArticle = { articleId ->
-                    navController.navigate(Routes.rssReader(articleId))
+                    nav.navigate(Routes.rssReader(articleId))
                 },
                 onBack = { navController.popBackStack() },
                 // 本地导入的 PDF 与期刊 PDF 直链共用应用内阅读页（v1.8.6.0 待办 #29）
                 onOpenPdf = { url, title ->
-                    if (url.isNotBlank()) navController.navigate(Routes.pdfViewer(url, title))
+                    if (url.isNotBlank()) nav.navigate(Routes.pdfViewer(url, title))
                 },
             )
         }
@@ -606,7 +611,7 @@ fun AppNavHost(
                 onBack = { navController.popBackStack() },
                 // 应用内读 PDF（v1.8.5.1）：不再跳浏览器，读完能直接返回原文
                 onOpenPdf = { url, title ->
-                    if (url.isNotBlank()) navController.navigate(Routes.pdfViewer(url, title))
+                    if (url.isNotBlank()) nav.navigate(Routes.pdfViewer(url, title))
                 },
             )
         }
@@ -655,7 +660,7 @@ fun AppNavHost(
             NovelSearchScreen(
                 viewModel = viewModel,
                 onItemClick = { item ->
-                    navController.navigate(Routes.novelDetail(item))
+                    nav.navigate(Routes.novelDetail(item))
                 },
                 onRead = { item ->
                     // 阅读：有进度直达历史章节，无进度拉目录进第一章
@@ -668,12 +673,12 @@ fun AppNavHost(
                         }.getOrDefault(emptyList())
                         if (chapters.isEmpty()) {
                             // 拉不到目录则退回详情页
-                            navController.navigate(Routes.novelDetail(item))
+                            nav.navigate(Routes.novelDetail(item))
                         } else {
                             NavCache.putChapters(item, chapters)
                             // 有进度且章节索引有效 → 历史章节；否则第一章
                             val index = progress?.chapterIndex?.coerceIn(0, chapters.size - 1) ?: 0
-                            navController.navigate(Routes.novelReader(item, index))
+                            nav.navigate(Routes.novelReader(item, index))
                         }
                     }
                 },
@@ -702,6 +707,8 @@ fun AppNavHost(
                         it.chapterCacheRepository,
                         // 详情页「备注」入口（C7）
                         it.bookNoteRepository,
+                        // 详情页「目录规则」入口（v1.9.8.2）
+                        it.localBookStore,
                     )
                 }
             )
@@ -716,7 +723,7 @@ fun AppNavHost(
                     NavCache.putChapters(currentItem, chapters)
                     // 用章节在列表中的真实下标（源返回的 index 可能与下标不一致，会跳错章）
                     val pos = chapters.indexOf(chapter).let { if (it >= 0) it else chapter.index }
-                    navController.navigate(Routes.novelReader(currentItem, pos.coerceAtLeast(0)))
+                    nav.navigate(Routes.novelReader(currentItem, pos.coerceAtLeast(0)))
                 },
                 onRead = { target ->
                     // 阅读：有进度直达历史章节，无进度进第一章（与搜索页 onRead 一致）
@@ -730,7 +737,7 @@ fun AppNavHost(
                         if (chapters.isEmpty()) return@launch
                         NavCache.putChapters(target, chapters)
                         val index = progress?.chapterIndex?.coerceIn(0, chapters.size - 1) ?: 0
-                        navController.navigate(Routes.novelReader(target, index))
+                        nav.navigate(Routes.novelReader(target, index))
                     }
                 },
                 onSwitchSource = { candidate ->
@@ -741,11 +748,11 @@ fun AppNavHost(
                 onBack = { navController.popBackStack() },
                 onSearchAuthor = { author ->
                     // 点击作者：跳到小说搜索页并按作者名预搜索（#31）
-                    navController.navigate(Routes.novelSearch(initialKeyword = author))
+                    nav.navigate(Routes.novelSearch(initialKeyword = author))
                 },
                 onTagClick = { tag ->
                     // 点标签小栏的标签：跳标签搜索页同标签内容（v1.6.5.0）
-                    navController.navigate(
+                    nav.navigate(
                         Routes.tagSearch(com.novelreader.domain.model.SourceType.NOVEL, tag)
                     )
                 },
@@ -791,6 +798,8 @@ fun AppNavHost(
                         it.bookRepository,
                         it.bookmarkRepository,
                         it.ttsController,
+                        // 阅读页目录面板「目录规则」入口（v1.9.8.2）
+                        it.localBookStore,
                     )
                 }
             )
@@ -823,7 +832,7 @@ fun AppNavHost(
                 viewModel = viewModel,
                 initialKeyword = initialKeyword,
                 onItemClick = { item ->
-                    navController.navigate(Routes.comicDetail(item))
+                    nav.navigate(Routes.comicDetail(item))
                 },
                 onBack = { navController.popBackStack() },
             )
@@ -847,7 +856,7 @@ fun AppNavHost(
                 onChapterClick = { chapter ->
                     val chapters = viewModel.chapters.value
                     NavCache.putChapters(item, chapters)
-                    navController.navigate(Routes.comicReader(item, chapter.index))
+                    nav.navigate(Routes.comicReader(item, chapter.index))
                 },
                 onRead = {
                     // 继续阅读：有进度直达历史章节，无进度进第一章
@@ -859,17 +868,17 @@ fun AppNavHost(
                         if (chapters.isEmpty()) return@launch
                         NavCache.putChapters(item, chapters)
                         val index = progress?.chapterIndex?.coerceIn(0, chapters.size - 1) ?: 0
-                        navController.navigate(Routes.comicReader(item, index))
+                        nav.navigate(Routes.comicReader(item, index))
                     }
                 },
                 onBack = { navController.popBackStack() },
                 onTagClick = { tag ->
                     // 点标签小栏的标签：跳标签搜索页同标签内容（v1.6.5.0）
-                    navController.navigate(
+                    nav.navigate(
                         Routes.tagSearch(com.novelreader.domain.model.SourceType.COMIC, tag)
                     )
                 },
-                onOpenCache = { navController.navigate(Routes.comicCache(item)) },
+                onOpenCache = { nav.navigate(Routes.comicCache(item)) },
             )
         }
 
@@ -925,7 +934,7 @@ fun AppNavHost(
                 viewModel = viewModel,
                 initialKeyword = initialKeyword,
                 onItemClick = { item ->
-                    navController.navigate(Routes.videoDetail(item))
+                    nav.navigate(Routes.videoDetail(item))
                 },
                 onBack = { navController.popBackStack() },
             )
@@ -948,12 +957,12 @@ fun AppNavHost(
                 onEpisodeClick = { episode ->
                     val episodes = viewModel.episodes.value
                     NavCache.putChapters(item, episodes)
-                    navController.navigate(Routes.videoPlayer(item, episode.index))
+                    nav.navigate(Routes.videoPlayer(item, episode.index))
                 },
                 onBack = { navController.popBackStack() },
                 onTagClick = { tag ->
                     // 点标签小栏的标签：跳标签搜索页同标签内容（v1.6.5.0）
-                    navController.navigate(
+                    nav.navigate(
                         Routes.tagSearch(com.novelreader.domain.model.SourceType.VIDEO, tag)
                     )
                 },
@@ -1004,7 +1013,7 @@ fun AppNavHost(
                 episode = episode,
                 onBack = { navController.popBackStack() },
                 // v1.6.5.0：短剧播放器菜单栏目的「详情」入口 → 视频详情页
-                onOpenDetail = { navController.navigate(Routes.videoDetail(item)) },
+                onOpenDetail = { nav.navigate(Routes.videoDetail(item)) },
             )
         }
     }

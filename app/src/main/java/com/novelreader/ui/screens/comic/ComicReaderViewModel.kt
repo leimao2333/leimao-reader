@@ -505,13 +505,16 @@ class ComicReaderViewModel(
                     _imageScripts.value = result.comicImageScripts
                     // 图片列表为空时不进入渲染分支，避免纯黑屏无提示
                     if (imgs.isEmpty()) {
+                        // v1.9.8.3：源明确回绝（VIP / 付费 / 需登录）时先报这个原因——
+                        // 比「源已失效」准确得多，用户该做的是换源而不是修规则
+                        val restricted = result.restrictedReason
                         // v1.7.1.0：区分「源报错」与「确实没有图片」
                         val why = com.novelreader.core.source.SourceErrorLog
                             .describe(chapter.sourceId)
-                        _error.value = if (why != null) {
-                            "本章图片拉取失败（$why）\n可尝试换源，或检查网络 / 代理后重试"
-                        } else {
-                            "本章暂无可用图片，可能源已失效或章节待更新"
+                        _error.value = when {
+                            restricted != null -> restricted
+                            why != null -> "本章图片拉取失败（$why）\n可尝试换源，或检查网络 / 代理后重试"
+                            else -> "本章暂无可用图片，可能源已失效或章节待更新"
                         }
                     } else {
                         saveProgress()

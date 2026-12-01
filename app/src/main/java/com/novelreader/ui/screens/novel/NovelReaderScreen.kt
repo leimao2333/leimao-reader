@@ -109,6 +109,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.novelreader.core.local.ChapterSplitRules
 import com.novelreader.core.preferences.PreferencesManager
 import com.novelreader.core.reader.PageCache
 import com.novelreader.core.reader.ReaderGesturePolicy
@@ -118,6 +119,7 @@ import com.novelreader.core.reader.ReaderPaginator
 import com.novelreader.core.text.ChineseConverter
 import com.novelreader.domain.model.ChapterItem
 import com.novelreader.domain.model.MediaItem
+import com.novelreader.ui.components.ChapterSplitRuleDialog
 import com.novelreader.ui.theme.ReaderBackgrounds
 import com.novelreader.ui.theme.SystemBarIconsOn
 import com.novelreader.ui.theme.LocalAppDarkTheme
@@ -335,6 +337,26 @@ fun NovelReaderScreen(
 
     LaunchedEffect(item, chapter) {
         viewModel.init(item, chapters, chapter)
+    }
+
+    // 目录规则（v1.9.8.2）：阅读页目录面板里切换本地书的分章规则
+    var showSplitRuleDialog by remember { mutableStateOf(false) }
+    var splitRuleDraft by remember { mutableStateOf(ChapterSplitRules.AUTO) }
+    var splitPatternDraft by remember { mutableStateOf("") }
+    if (showSplitRuleDialog) {
+        ChapterSplitRuleDialog(
+            ruleId = splitRuleDraft,
+            customPattern = splitPatternDraft,
+            title = "目录规则",
+            confirmText = "应用并重新分章",
+            onDismiss = { showSplitRuleDialog = false },
+            onConfirm = { ruleId, pattern ->
+                showSplitRuleDialog = false
+                splitRuleDraft = ruleId
+                splitPatternDraft = pattern
+                viewModel.resplitLocal(ruleId, pattern)
+            },
+        )
     }
 
     // v1.8.1.9：未加入书架的作品，打开阅读后询问一次是否加入。
@@ -787,6 +809,12 @@ fun NovelReaderScreen(
                 speaking = speaking,
                 speechRate = speechRate,
                 onAddBookmark = { viewModel.addBookmark(currentRatio, content.take(60)) },
+                onOpenSplitRule = if (viewModel.isLocalBook()) ({
+                    val (ruleId, pattern) = viewModel.localSplitRule()
+                    splitRuleDraft = ruleId
+                    splitPatternDraft = pattern
+                    showSplitRuleDialog = true
+                }) else null,
             )
         }
 

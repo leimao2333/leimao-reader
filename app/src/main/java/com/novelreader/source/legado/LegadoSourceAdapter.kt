@@ -41,6 +41,16 @@ class LegadoSourceAdapter(
         com.novelreader.core.util.SourceUrlNormalizer.normalize(source.url)
             .ifEmpty { source.url.trim().substringBefore('#').trimEnd('/') }
 
+    // 预编译正则（v1.9.8.3）：目录动辄几百上千章，这些正则原来在「每章 × 每字段」的
+    // 渲染里重复编译，是「目录加载很慢」的主要开销。
+    private val braceTemplateRegex = Regex("""\{\{(.*?)\}\}""")
+    private val jsonPathSplitRegex = Regex("""[.\[\]]""")
+    private val jsonProjectionStarRegex = Regex("""(^|\.)\*(\.|$)""")
+    private val simpleJsonPathRegex = Regex("""^\$(\.[A-Za-z0-9_]+)+$""")
+
+    /** 目录规则里的结构性字段：不是章节字段，不能逐章渲染 */
+    private val structuralTocKeys = setOf("chapterList", "list", "bookList", "nextList", "nextTocUrl", "init")
+
     init {
         // 源级请求头注册进封面注册表：书架/搜索/详情的封面由 Coil 直接加载，
         // 拿不到源上下文，按 host 命中后由 CoverDefaultsInterceptor 补齐（防盗链）
@@ -278,7 +288,7 @@ class LegadoSourceAdapter(
     }
 
     /** 处理 JSON 响应的搜索（@json 规则） */
-    private fun extractJsonResults(
+    internal fun extractJsonResults(
         content: String,
         rule: Map<String, String>,
         contextUrl: String = baseUrl,
@@ -311,13 +321,25 @@ class LegadoSourceAdapter(
             val (arr, reverse) = resolveJsonList(root, effectiveRule)
             val list = arr?.toList() ?: emptyList()
 
-            val pairs = list.map { node ->
+            // 只渲染真正的章节字段：`chapterList` 这类结构性规则逐章求值纯属浪费
+            val fieldRule = rule.filterKeys { it !in structuralTocKeys }
+            val pairs = list.mapNotNull { node ->
+                // `isVolume` / `volume` 为真的条目是分卷标题，不是章节（v1.9.8.2）
+                if (node.isJsonObject) {
+                    val volumeFlag = listOf("isVolume", "isvolume", "volume")
+                        .firstNotNullOfOrNull { key -> node.asJsonObject.get(key) }
+                    if (volumeFlag != null && !volumeFlag.isJsonNull &&
+                        volumeFlag.asString !in setOf("false", "0", "")
+                    ) {
+                        return@mapNotNull null
+                    }
+                }
                 // 每条记录用独立变量表：`@put:{bid:$.comic_id}` 之类必须按条目隔离。
                 // 注意要以当前变量表为**初值**（目录阶段要能看到搜索/详情写入的变量），
                 // 否则外层变量会被空表遮蔽，章节地址里的 `@get:` 就取不到了。
                 val vars = LinkedHashMap(LegadoRuleEngine.variables)
                 val fields = LegadoRuleEngine.withVariables(vars) {
-                    rule.mapValues { (_, r) ->
+                    fieldRule.mapValues { (_, r) ->
                         renderJsonRule(r, node, contextUrl) ?: ""
                     }
                 }
@@ -488,7 +510,7 @@ class LegadoSourceAdapter(
      * - 尾部 `[*]` / `.*`（表示「数组全部元素」）
      * - 路径缺失时兜底取根对象的 `data` 字段
      */
-    private fun resolveJsonList(
+    internal fun resolveJsonList(
         root: com.google.gson.JsonElement,
         listRule: String?,
     ): Pair<com.google.gson.JsonArray?, Boolean> {
@@ -511,12 +533,21 @@ class LegadoSourceAdapter(
                 cleaned.startsWith("$") -> selectJsonNode(root, cleaned)
                 else -> null
             }
+            // 含 `*` 的路径用「多层投影」求值：如 SF 轻小说的
+            // `$.data.volumeList[*].chapterList[*]` 要把每一卷的章节摊平成一个列表。
+            // 旧实现遇到第一个 `[*]` 就返回整卷数组，导致目录只剩「卷数」条。
+            val nodes = if (p.contains('*')) {
+                // 用原规则（不能去掉末尾 `[*]`），否则两层投影会少拍平一层
+                selectJsonList(root, p)
+            } else {
+                listOfNotNull(node)
+            }
             arr = when {
-                node == null -> null
-                node.isJsonArray -> node.asJsonArray
-                node.isJsonObject && node.asJsonObject.has("data") ->
-                    node.asJsonObject.get("data").takeIf { it.isJsonArray }?.asJsonArray
-                else -> null
+                nodes.isEmpty() -> null
+                nodes.size == 1 && nodes[0].isJsonArray -> nodes[0].asJsonArray
+                nodes.size == 1 && nodes[0].isJsonObject && nodes[0].asJsonObject.has("data") ->
+                    nodes[0].asJsonObject.get("data").takeIf { it.isJsonArray }?.asJsonArray
+                else -> com.google.gson.JsonArray().apply { nodes.forEach { add(it) } }
             }
             if (arr != null) break
         }
@@ -525,6 +556,62 @@ class LegadoSourceAdapter(
             arr = root.asJsonObject.get("data").takeIf { it.isJsonArray }?.asJsonArray
         }
         return arr to reverse
+    }
+
+    /**
+     * 按简化 JSONPath 取**一组**节点，支持多层 `*` 投影后拍平（v1.9.8.2）。
+     *
+     * `$.data.volumeList[*].chapterList[*]` 会依次展开卷数组与每卷的章节数组，
+     * 返回全部章节节点；`$.Novels[*]` 这类单层投影也返回元素本身。
+     */
+    private fun selectJsonList(node: com.google.gson.JsonElement, path: String): List<com.google.gson.JsonElement> {
+        val cleaned = path.removePrefix("$").removePrefix(".").trim()
+        if (cleaned.isEmpty()) return listOf(node)
+        val tokens = cleaned.split(Regex("[.\\[\\]]")).filter { it.isNotBlank() }
+
+        fun walk(current: com.google.gson.JsonElement, index: Int): List<com.google.gson.JsonElement> {
+            if (index >= tokens.size) return listOf(current)
+            val token = tokens[index]
+            if (token == "*") {
+                val children = when (current) {
+                    is com.google.gson.JsonArray -> current.asJsonArray.toList()
+                    is com.google.gson.JsonObject -> current.asJsonObject.entrySet().map { it.value }
+                    else -> emptyList()
+                }
+                return children.flatMap { walk(it, index + 1) }
+            }
+            val next = when (current) {
+                is com.google.gson.JsonObject -> current.asJsonObject.get(token)
+                is com.google.gson.JsonArray -> token.toIntOrNull()?.let { idx ->
+                    if (idx >= 0 && idx < current.asJsonArray.size()) current.asJsonArray[idx] else null
+                }
+                else -> null
+            }
+            return next?.let { walk(it, index + 1) } ?: emptyList()
+        }
+        return runCatching { walk(node, 0) }.getOrDefault(emptyList())
+    }
+
+    /** 简单 JSONPath 的直达取值（`$.a.b`，不含投影/下标/模板） */
+    private fun simpleJsonPathValue(node: com.google.gson.JsonElement, path: String): String? {
+        var current: com.google.gson.JsonElement = node
+        for (token in path.removePrefix("$").split('.')) {
+            if (token.isEmpty()) continue
+            current = when {
+                current.isJsonObject -> current.asJsonObject.get(token) ?: return null
+                current.isJsonArray -> {
+                    val index = token.toIntOrNull() ?: return null
+                    if (index < 0 || index >= current.asJsonArray.size()) return null
+                    current.asJsonArray[index]
+                }
+                else -> return null
+            }
+        }
+        return when {
+            current.isJsonPrimitive -> current.asString
+            current.isJsonNull -> null
+            else -> current.toString()
+        }
     }
 
     /** 按简化 JSONPath 取节点（`$.a.b`、`$.a[0].b`、`$.a.*`） */
@@ -569,6 +656,10 @@ class LegadoSourceAdapter(
     // internal：单测要直接对「多段链式规则」写断言（同 module 可见）
     internal fun renderJsonRule(rule: String, node: com.google.gson.JsonElement, contextUrl: String = baseUrl): String? {
         if (rule.isBlank()) return null
+
+        // 绝大多数目录字段就是 `$.title` / `$.isVip` 这种纯路径，走直达取值，
+        // 跳过多段链式 / JS / 模板/ `##` 的全套判定（v1.9.8.3 目录提速）
+        if (simpleJsonPathRegex.matches(rule)) return simpleJsonPathValue(node, rule)
 
         // v1.7.9.1：先剥掉「地址,{请求配置}」后缀再求值（红薯阅读的 bookUrl 把 POST
         // 配置写成多行单引号 JSON 跟在地址后）。此前整条规则按行切分，配置的每一行
@@ -841,9 +932,8 @@ class LegadoSourceAdapter(
     ): String? {
         return runCatching {
             var result = template
-            // 逐段替换 {{...}} 表达式
-            val regex = Regex("\\{\\{(.*?)\\}\\}")
-            val matches = regex.findAll(template).toList()
+            // 逐段替换 {{...}} 表达式（正则预编译，目录逐章渲染时不再重复编译）
+            val matches = braceTemplateRegex.findAll(template).toList()
             for (m in matches) {
                 val expr = m.groupValues[1].trim()
                 val value = if (expr == "result") carry else evalTemplateExpr(expr, node, contextUrl)
@@ -862,7 +952,7 @@ class LegadoSourceAdapter(
      */
     private fun jsonPlaceholdersResolve(rule: String, node: com.google.gson.JsonElement): Boolean {
         if (!rule.contains("{{")) return true
-        return Regex("\\{\\{(.*?)\\}\\}").findAll(rule).all { m ->
+        return braceTemplateRegex.findAll(rule).all { m ->
             val expr = m.groupValues[1].trim()
             if (!expr.startsWith("$.")) {
                 true
@@ -927,7 +1017,7 @@ class LegadoSourceAdapter(
         return runCatching {
             val cleaned = path.removePrefix("$").removePrefix(".").trim()
             val hasProjection = cleaned.contains("[*]") ||
-                Regex("(^|\\.)\\*(\\.|$)").containsMatchIn(cleaned)
+                jsonProjectionStarRegex.containsMatchIn(cleaned)
             if (cleaned.isEmpty()) {
                 if (node.isJsonPrimitive) node.asString else null
             } else if (hasProjection) {
@@ -939,7 +1029,7 @@ class LegadoSourceAdapter(
                 }
             } else {
                 var current: com.google.gson.JsonElement = node
-                val tokens = cleaned.split(Regex("[.\\[\\]]")).filter { it.isNotBlank() }
+                val tokens = cleaned.split(jsonPathSplitRegex).filter { it.isNotBlank() }
                 for (t in tokens) {
                     current = when {
                         current.isJsonObject -> current.asJsonObject.get(t) ?: return null
@@ -1061,7 +1151,11 @@ class LegadoSourceAdapter(
         val detailUrl = if (detailUrlClean.startsWith("http")) detailUrlClean
         else LegadoRuleEngine.toAbsoluteUrl(baseUrl, detailUrlClean) ?: return emptyList()
 
-        val rawContent = fetch(detailUrl, detailOptions) ?: return emptyList()
+        // 请求头不对会被部分源直接 403：带配置失败后再裸请求一次（v1.9.8.2）。
+        // 没有额外配置时第二次请求与第一次完全相同，直接跳过（v1.9.8.3 目录提速）
+        val rawContent = fetch(detailUrl, detailOptions)
+            ?: (if (detailOptions.isNotBlank()) fetch(detailUrl, null) else null)
+            ?: return emptyList()
         // 注意：只应用 **目录规则自己的** init。ruleBookInfo.init 不能套到目录响应上——
         // 很多源的目录列表规则自身就带 `<js>` 解密（如某些 App 接口源），
         // 若先把响应体整体解密，规则里的 `java.getString("$.data")` 就取不到原文了。
@@ -1109,7 +1203,9 @@ class LegadoSourceAdapter(
         val usesOwnPage = tocUrlClean.isNotBlank() && tocUrlClean != detailUrl
         val firstPageUrl = if (usesOwnPage) tocUrlClean else detailUrl
         val listContent = if (usesOwnPage) {
-            fetch(firstPageUrl, effectiveTocOptions) ?: content
+            fetch(firstPageUrl, effectiveTocOptions)
+                ?: (if (effectiveTocOptions.isNotBlank()) fetch(firstPageUrl, null) else null)
+                ?: content
         } else content
 
         val listRule = rule["chapterList"] ?: rule["list"] ?: return emptyList()
@@ -1131,8 +1227,10 @@ class LegadoSourceAdapter(
                     listRule = rule["chapterList"] ?: rule["list"],
                 )
             }
-            return list.mapIndexed { index, fields ->
-                fieldsToChapter(fields, index, jsonContextUrl)
+            // 主规则没解析出条目时，按常见 JSON 字段名再兜一层（v1.9.8.2）
+            val fields = list.ifEmpty { fallbackJsonChapterFields(listContent) }
+            return fields.mapIndexed { index, item ->
+                fieldsToChapter(item, index, jsonContextUrl)
             }
         }
 
@@ -1156,7 +1254,7 @@ class LegadoSourceAdapter(
         }
 
         var index = 0
-        return pages.flatMap { page ->
+        val chapters = pages.flatMap { page ->
             // v1.7.9.1：列表规则含 JS 段（`+<js>` 前缀 / 选择器+尾部 `<js>` / 整条 `@js:`）
             // 时走 JS 段接力（海棠书屋 / 轻菠萝包 / 海马读书 / 52PO）。
             val viaJs = extractListViaJs(page.content, listRule, fieldRules, page.url)
@@ -1169,6 +1267,74 @@ class LegadoSourceAdapter(
                 LegadoRuleEngine.extractList(page.content, listRule, fieldRules, page.url).map { fields ->
                     fieldsToChapter(fields, index++, page.url)
                 }
+            }
+        }
+        if (chapters.isEmpty()) {
+            // 规则对不上改版页面时，按「像章节标题的链接」通用兜底（v1.9.8.2）
+            val fallback = fallbackTocLinks(pages.map { it.url to it.content })
+                .mapIndexed { i, fields -> fieldsToChapter(fields, i, firstPageUrl) }
+            return com.novelreader.core.util.ChapterListNormalizer.normalize(fallback)
+        }
+        return chapters
+    }
+
+    /** JSON 目录通用兜底：在任意层级找「标题 + 地址」字段都齐全的数组 */
+    internal fun fallbackJsonChapterFields(json: String): List<Map<String, String>> {
+        val root = runCatching { com.google.gson.JsonParser.parseString(json) }.getOrNull()
+            ?: return emptyList()
+        val titleKeys = listOf("chapterName", "title", "name", "chapterTitle", "sectionName")
+        val urlKeys = listOf("chapterUrl", "url", "link", "href", "chapterLink")
+
+        fun firstString(obj: com.google.gson.JsonObject, keys: List<String>): String? {
+            for (key in keys) {
+                val value = obj.get(key) ?: continue
+                if (value.isJsonPrimitive && value.asJsonPrimitive.isString) {
+                    return value.asString.takeIf { it.isNotBlank() }
+                }
+            }
+            return null
+        }
+
+        fun findArrays(node: com.google.gson.JsonElement, depth: Int): List<com.google.gson.JsonArray> {
+            if (depth > 5) return emptyList()
+            val out = mutableListOf<com.google.gson.JsonArray>()
+            if (node.isJsonArray) {
+                out += node.asJsonArray
+                node.asJsonArray.forEach { out += findArrays(it, depth + 1) }
+            } else if (node.isJsonObject) {
+                node.asJsonObject.entrySet().forEach { (_, value) -> out += findArrays(value, depth + 1) }
+            }
+            return out
+        }
+
+        for (array in findArrays(root, 0)) {
+            val fields = array.mapNotNull { element ->
+                if (!element.isJsonObject) return@mapNotNull null
+                val obj = element.asJsonObject
+                val title = firstString(obj, titleKeys) ?: return@mapNotNull null
+                val url = firstString(obj, urlKeys) ?: return@mapNotNull null
+                mapOf("chapterName" to title, "chapterUrl" to url)
+            }
+            if (fields.size >= 2) return fields
+        }
+        return emptyList()
+    }
+
+    /** HTML 目录通用兜底：抓标题像章节的链接，地址按目录页绝对化 */
+    internal fun fallbackTocLinks(pages: List<Pair<String, String>>): List<Map<String, String>> {
+        val chapterLike = Regex(
+            """(?:第\s*[0-9０-９〇零一二三四五六七八九十百千万两]+\s*[章节回话幕折篇集卷部]|序章|楔子|引子|番外|外篇|Chapter\s+\d+|^\d{1,4}\s*[.、)）:：])""",
+            RegexOption.IGNORE_CASE,
+        )
+        return pages.flatMap { (pageUrl, html) ->
+            val doc = runCatching { Jsoup.parse(html) }.getOrNull() ?: return@flatMap emptyList()
+            doc.select("a[href]").mapNotNull { anchor ->
+                val title = anchor.text().trim()
+                    .takeIf { it.length in 1..60 && chapterLike.containsMatchIn(it) }
+                    ?: return@mapNotNull null
+                val href = anchor.absUrl("href").takeIf { it.isNotBlank() }
+                    ?: LegadoRuleEngine.toAbsoluteUrl(pageUrl, anchor.attr("href")).orEmpty()
+                if (href.isBlank()) null else mapOf("chapterName" to title, "chapterUrl" to href)
             }
         }
     }
@@ -1327,7 +1493,7 @@ class LegadoSourceAdapter(
     // ===== 正文 =====
     override suspend fun content(chapter: ChapterItem): ContentResult {
         val rule = source.ruleContent
-        if (rule.isEmpty()) return ContentResult()
+        // 规则为空不再直接返回空：extractNovelText 已有 body 兜底（v1.9.8.2）
 
         // 章节地址后可能跟请求配置（access-token / m-request-id 等签名），先拆出来再发请求。
         // 注意：目录阶段（fieldsToChapter）已把这段配置剥离并存进 ChapterItem.requestOptions，
@@ -1338,11 +1504,17 @@ class LegadoSourceAdapter(
         val url = if (chapterUrlClean.startsWith("http")) chapterUrlClean
         else LegadoRuleEngine.toAbsoluteUrl(baseUrl, chapterUrlClean) ?: return ContentResult()
 
-        val content = fetch(url, reqOptions) ?: return ContentResult()
+        // 带签名请求头失败时再裸请求一次：部分源对多余请求头 / 错误 Referer 直接 403，
+        // 而规则本身只靠 URL 就能取到正文（v1.9.8.2）。
+        val content = fetch(url, reqOptions)
+            ?: (if (reqOptions.isNotBlank()) fetch(url, null) else null)
+            ?: return ContentResult()
 
         return when (info.type) {
             com.novelreader.domain.model.SourceType.COMIC -> {
-                extractComicImages(content, rule, url)
+                val result = extractComicImages(content, rule, url)
+                // v1.9.8.3：一章图片都没有时，页面往往只剩「购买本章」「VIP专享」话术
+                if (result.comicImages.isNullOrEmpty()) restrictIfPaywall(result, content) else result
             }
             com.novelreader.domain.model.SourceType.VIDEO -> {
                 extractVideoUrl(content, rule)
@@ -1353,12 +1525,28 @@ class LegadoSourceAdapter(
         }
     }
 
+    /**
+     * VIP / 付费 / 登录墙兜底（v1.9.8.3）：正文（或图片）拿不到时再看一眼原始响应。
+     *
+     * 命中就把结果换成「带原因的受限结果」，阅读页据此说清楚「这一章要 VIP」，
+     * 而不是笼统报「正文为空，可能源已失效」把人引到换源 / 修规则的错方向。
+     */
+    private fun restrictIfPaywall(
+        result: ContentResult,
+        body: String,
+    ): ContentResult {
+        val kind = com.novelreader.core.text.PaywallDetector.detect(result.novelText, body)
+            ?: return result
+        return ContentResult.restricted(com.novelreader.core.text.PaywallDetector.message(kind))
+    }
+
     /** 提取小说正文 */
-    private suspend fun extractNovelText(content: String, rule: Map<String, String>, pageUrl: String): ContentResult {
+    internal suspend fun extractNovelText(content: String, rule: Map<String, String>, pageUrl: String): ContentResult {
         val contentRule = rule["content"] ?: rule["text"] ?: ""
         if (contentRule.isBlank()) {
             // 无规则时取 body 文本
-            return ContentResult.novel(normalizePlainText(Jsoup.parse(content).body()?.wholeText() ?: ""))
+            val bodyText = normalizePlainText(Jsoup.parse(content).body()?.wholeText() ?: "")
+            return restrictIfPaywall(ContentResult.novel(bodyText), content)
         }
 
         // JSON 正文（如 {"code":200,"data":{"content":"..."}}）
@@ -1377,6 +1565,11 @@ class LegadoSourceAdapter(
         }
 
         var text = extractPage(content)
+        // 主规则没抓到正文时，用通用规则再兜一层（v1.9.8.2）：
+        // 站点改版后选择器 / JSONPath 会失效，但正文往往仍在常见容器里。
+        if (text.isBlank()) {
+            text = if (isJson) fallbackJsonText(content) else fallbackHtmlText(content)
+        }
 
         // 正文翻页：nextContentUrl（legado 语义），循环抓取下一页正文并拼接
         val nextRule = rule["nextContentUrl"]?.takeIf { it.isNotBlank() }
@@ -1406,7 +1599,97 @@ class LegadoSourceAdapter(
             // JSON 正文可能是含 <br>/&nbsp; 的 HTML 片段，同样归一化并保留缩进
             normalizePlainText(applyHtmlEntities(text, pageUrl))
         }
-        return ContentResult.novel(cleaned)
+        // v1.9.8.3：正文为空 / 只剩一句「本章为VIP章节」时，先判是不是被源回绝了
+        return restrictIfPaywall(ContentResult.novel(cleaned), content)
+    }
+
+    /**
+     * JSON 正文的通用兜底（v1.9.8.2）。
+     *
+     * 书源里的 `content` 规则常写死 `data.content`，站点把字段改成 `text` / `body` /
+     * `chapterContent` 后整章空白。这里按常见键名递归找一段足够长的文本；
+     * 字段里塞的是 HTML 片段时先过 Jsoup 转纯文本。
+     */
+    internal fun fallbackJsonText(json: String): String = fallbackJsonText(json, 0)
+
+    /**
+     * [fallbackJsonText] 的递归实现。
+     *
+     * 补充判定（来自 Legado/阅读 规则文档的常见形态）：
+     * - `{{$.result.content}}` 模板式的字段同样可能藏在 `expand` / `chapter` 里；
+     * - 正文可能是字符串数组（逐段），要拼起来而不是丢掉；
+     * - 少数接口把 JSON 正文再序列化成字符串（双重编码），需要再解一层。
+     */
+    private fun fallbackJsonText(json: String, depth: Int): String {
+        if (depth > 2) return ""
+        val root = runCatching { com.google.gson.JsonParser.parseString(json) }.getOrNull()
+            ?: return ""
+        val textKeys = listOf(
+            "content", "text", "body", "chapterContent", "novel", "article", "data", "result", "html",
+        )
+        val objectKeys = listOf("data", "result", "chapter", "chapters", "book", "novel", "expand", "content")
+
+        fun stringOf(value: com.google.gson.JsonElement): String? = when {
+            value.isJsonPrimitive && value.asJsonPrimitive.isString -> value.asString
+            value.isJsonArray -> value.asJsonArray
+                .takeIf { arr -> arr.all { it.isJsonPrimitive && it.asJsonPrimitive.isString } }
+                ?.joinToString("\n") { it.asString }
+            else -> null
+        }
+
+        fun findText(node: com.google.gson.JsonElement, level: Int): String? {
+            if (level > 6) return null
+            if (node.isJsonObject) {
+                val obj = node.asJsonObject
+                for (key in textKeys) {
+                    val value = obj.get(key) ?: continue
+                    val s = stringOf(value) ?: continue
+                    if (s.length >= 20) return s
+                }
+                for (key in objectKeys) {
+                    val value = obj.get(key) ?: continue
+                    findText(value, level + 1)?.let { return it }
+                }
+            }
+            if (node.isJsonArray) {
+                for (element in node.asJsonArray) findText(element, level + 1)?.let { return it }
+            }
+            return null
+        }
+
+        val raw = findText(root, 0) ?: return ""
+        val unwrapped = if (raw.trimStart().startsWith("{") || raw.trimStart().startsWith("[")) {
+            fallbackJsonText(raw, depth + 1).ifBlank { raw }
+        } else {
+            raw
+        }
+        return if (unwrapped.contains('<') || unwrapped.contains("&lt;")) {
+            normalizePlainText(Jsoup.parse(unwrapped).wholeText())
+        } else {
+            normalizePlainText(unwrapped)
+        }
+    }
+
+    /**
+     * HTML 正文的通用兜底（v1.9.8.2）：按常见容器选择器依次找一段像正文的长文本。
+     * 只接受「足够长」的结果，避免把导航 / 版权栏 / 登录提示塞进正文。
+     */
+    internal fun fallbackHtmlText(html: String): String {
+        val doc = runCatching { Jsoup.parse(html) }.getOrNull() ?: return ""
+        doc.select("script,style,nav,header,footer").forEach { it.remove() }
+        val selectors = listOf(
+            "#content", "#chapter-content", "#chapterContent", "#article",
+            ".chapter-content", ".read-content", ".article-content", ".post-content",
+            ".entry-content", ".content", ".article", ".nr", ".neirong", ".text",
+            "article", "[id*=content]", "[class*=content]", "body",
+        )
+        for (selector in selectors) {
+            val element = doc.selectFirst(selector) ?: continue
+            val text = normalizePlainText(element.wholeText())
+            val chinese = text.count { it in '\u4e00'..'\u9fff' }
+            if (text.length >= 30 && (chinese >= 10 || text.length >= 200)) return text
+        }
+        return ""
     }
 
     /**

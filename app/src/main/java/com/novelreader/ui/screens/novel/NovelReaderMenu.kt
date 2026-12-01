@@ -424,6 +424,8 @@ internal fun BoxScope.ReaderBottomMenu(
     speaking: Boolean,
     speechRate: Float,
     onAddBookmark: () -> Unit,
+    /** 本地书目录面板的「目录规则」入口（v1.9.8.2）；null = 非本地书，不显示 */
+    onOpenSplitRule: (() -> Unit)? = null,
 ) {
     val backgroundColors = if (nightMode) ReaderBackgrounds.nightColors else ReaderBackgrounds.dayColors
 
@@ -441,7 +443,16 @@ internal fun BoxScope.ReaderBottomMenu(
             // 不预先铺开一整列章节，点哪个页签才展开哪个。
             when (menuTab) {
                 NovelReaderViewModel.MENU_TAB_NONE -> Unit
-                0 -> DirectoryPanel(viewModel, chapters, chapterPosition, cachedIndices, chapterQuery, chapterDesc, textColor)
+                0 -> DirectoryPanel(
+                    viewModel,
+                    chapters,
+                    chapterPosition,
+                    cachedIndices,
+                    chapterQuery,
+                    chapterDesc,
+                    textColor,
+                    onOpenSplitRule,
+                )
                 1 -> MenuScrollPanel {
                     InterfacePanel(
                         viewModel = viewModel,
@@ -684,6 +695,7 @@ private fun DirectoryPanel(
     chapterQuery: String,
     chapterDesc: Boolean,
     textColor: Color,
+    onOpenSplitRule: (() -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -777,6 +789,10 @@ private fun DirectoryPanel(
             MenuChip(if (chapterDesc) "倒序" else "正序", selected = chapterDesc, textColor = textColor) {
                 viewModel.toggleChapterOrder()
             }
+            if (onOpenSplitRule != null) {
+                Spacer(Modifier.width(6.dp))
+                MenuChip("目录规则", selected = false, textColor = textColor, onClick = onOpenSplitRule)
+            }
         }
         Spacer(Modifier.height(4.dp))
         Row(
@@ -829,7 +845,8 @@ private fun DirectoryPanel(
                         )
                         if (cached) {
                             Text(
-                                text = "已缓存",
+                                // 本地书的章节本来就在本机，标「已缓存」没有意义（v1.9.8.2）
+                                text = if (viewModel.isLocalBook()) "本地" else "已缓存",
                                 color = AccentColor.copy(alpha = 0.85f),
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(start = 6.dp),

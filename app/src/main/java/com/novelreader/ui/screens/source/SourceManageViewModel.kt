@@ -1090,6 +1090,13 @@ class SourceManageViewModel(
         _message.value = "已停止检测，已完成 ${_testResults.value.size} 个源的结果已保留"
     }
 
+    /**
+     * 批量检测源可用性（v1.9.8.2 改口径）。
+     *
+     * 判定 = `源自检(test) 或 真实搜索命中` **且** `目录可读取`；
+     * 目录探测最多取 3 本搜索结果，任一本能列出章节即算可用。
+     * 只有明确「搜得到但多本都取不到目录」才标失效，避免把能用的源误杀。
+     */
     fun testSources(sources: List<SourceInfo> = _sources.value) {
         if (sources.isEmpty()) return
         if (_testRunning.value) return
@@ -1132,16 +1139,14 @@ class SourceManageViewModel(
                                 // 只计 adapter.test() 本身（不含后面的目录探测），
                                 // 这样 3s 的 SLOW 阈值才有可比性。
                                 val startedAt = System.nanoTime()
-                                val searchOk = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
-                                    runCatching { adapter?.test() ?: true }.getOrDefault(false)
+                                val selfTestOk = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                                    runCatching { adapter?.test() ?: false }.getOrDefault(false)
                                 } ?: false
                                 val latencyMs = (System.nanoTime() - startedAt) / 1_000_000L
-                                // 搜得到才值得再探一次目录（搜索就失败时无法判定，不能算「无目录」）
-                                val readable: Boolean? = if (searchOk && adapter != null) {
-                                    probeReadable(adapter)
-                                } else {
-                                    null
-                                }
+                                // 自检地址可能过期；再用一次真实搜索 + 目录探测兜底（v1.9.8.2）
+                                val probe = if (adapter != null) probeSearch(adapter) else null
+                                val searchOk = selfTestOk || probe?.searchHit == true
+                                val readable: Boolean? = probe?.readable
                                 val ok = com.novelreader.core.util.SourceHealth.isUsable(searchOk, readable)
                                 val noToc = com.novelreader.core.util.SourceHealth.isNoToc(searchOk, readable)
                                 // 网络请求可能不响应协程取消；回来时若已停止，结果一律丢弃
@@ -1228,21 +1233,49 @@ class SourceManageViewModel(
         }
     }
 
+    /** 真实搜索 + 目录探测的结果（v1.9.8.2） */
+    private data class SearchProbe(
+        /** 真实搜索是否命中（自检地址失效时靠它兜底） */
+        val searchHit: Boolean,
+        /** true = 读到章节；false = 多本书都取不到目录；null = 无法判定 */
+        val readable: Boolean?,
+    )
+
     /**
-     * 探测「这个源能不能真的读到目录」。
+     * 用**真实搜索结果**判断源能不能用，而不是只信源 JSON 里写死的测试地址。
      *
-     * @return true = 读到章节；false = 搜到了书却取不到目录（规则对不上新页面）；
-     *   null = 无法判定（搜索就没结果，可能只是关键词不匹配）
+     * v1.9.8.2 修复「能用的源被判失效」：
+     * - 旧版只探第一本书的目录，这本书被 WAF 拦 / 要登录 / 刚好无目录，整个源就判失效；
+     *   现在最多探 3 本，任一本读到章节就算可用。
+     * - 目录请求超时或抛异常属于「无法判定」，不再当成「目录为空」；只有明确返回空列表
+     *   并且 3 本都空，才判 `readable = false`。
+     * - 搜不到「测试」这个词不代表源坏了（很多源这个词根本没结果），返回 null 让
+     *   [com.novelreader.core.util.SourceHealth.isUsable] 保持「不误杀」。
      */
-    private suspend fun probeReadable(adapter: com.novelreader.domain.model.SourceAdapter): Boolean? {
-        val first = runCatching {
+    private suspend fun probeSearch(adapter: com.novelreader.domain.model.SourceAdapter): SearchProbe {
+        val books = runCatching {
             kotlinx.coroutines.withTimeoutOrNull(15_000L) { adapter.search("测试", 1) }
-        }.getOrNull()?.orEmpty()?.firstOrNull() ?: return null
-        return runCatching {
-            kotlinx.coroutines.withTimeoutOrNull(15_000L) { adapter.chapterList(first) }
-                .orEmpty()
-                .isNotEmpty()
-        }.getOrDefault(false)
+        }.getOrNull().orEmpty()
+        if (books.isEmpty()) return SearchProbe(searchHit = false, readable = null)
+
+        var anyChapter = false
+        var sawDefinitiveEmpty = false
+        for (book in books.take(3)) {
+            val chapters = runCatching {
+                kotlinx.coroutines.withTimeoutOrNull(12_000L) { adapter.chapterList(book) }
+            }.getOrNull() ?: continue // 超时 / 异常 = 无法判定，不记失败
+            if (chapters.isNotEmpty()) {
+                anyChapter = true
+                break
+            }
+            sawDefinitiveEmpty = true
+        }
+        val readable = when {
+            anyChapter -> true
+            sawDefinitiveEmpty -> false
+            else -> null
+        }
+        return SearchProbe(searchHit = true, readable = readable)
     }
 
     /** 一键禁用所有已检出失效的源（自动筛选无用源） */

@@ -50,6 +50,8 @@ class NovelReaderViewModel(
     private val bookmarkRepository: BookmarkRepository? = null,
     /** 朗读控制器（v1.1.8.0 对标开源阅读听书）；为 null 时朗读功能不可用 */
     private val ttsController: com.novelreader.core.tts.TtsController? = null,
+    /** 本地书库（v1.9.8.2）：阅读页目录面板切换分章规则 */
+    private val localBookStore: com.novelreader.core.local.LocalBookStore? = null,
 ) : ViewModel() {
 
     // ===== 朗读（v1.1.8.0 对标开源阅读 ReadAloud） =====
@@ -794,6 +796,61 @@ class NovelReaderViewModel(
         _hasNextChapter.value = idx >= 0 && idx < size - 1
     }
 
+    // ===== 本地书目录规则（v1.9.8.2）=====
+
+    /** 当前书是否本地书：只有本地书能切换分章规则 */
+    fun isLocalBook(): Boolean =
+        currentItem?.sourceId?.startsWith(com.novelreader.core.local.LocalBookStore.SOURCE_PREFIX) == true
+
+    /** 本书当前使用的分章规则 */
+    fun localSplitRule(): Pair<String, String> {
+        val id = currentItem?.sourceId?.removePrefix(com.novelreader.core.local.LocalBookStore.SOURCE_PREFIX)
+            ?: return com.novelreader.core.local.ChapterSplitRules.AUTO to ""
+        val meta = localBookStore?.getBook(id)
+            ?: return com.novelreader.core.local.ChapterSplitRules.AUTO to ""
+        return meta.splitRuleId to meta.splitPattern
+    }
+
+    /**
+     * 在阅读页切换分章规则：重切目录 → 清缓存 → 用新目录重新初始化阅读器。
+     */
+    fun resplitLocal(ruleId: String, pattern: String) {
+        val item = currentItem ?: return
+        val store = localBookStore ?: return
+        viewModelScope.launch {
+            val bookId = item.sourceId.removePrefix(com.novelreader.core.local.LocalBookStore.SOURCE_PREFIX)
+            runCatching { store.resplit(bookId, ruleId, pattern) }
+                .onSuccess { meta ->
+                    if (meta == null) {
+                        showToast("找不到本地书文件")
+                        return@onSuccess
+                    }
+                    // 章节区间全变了：内存正文、章节缓存、导航目录缓存一起作废
+                    clearMemory()
+                    runCatching { chapterCacheRepository?.removeBooks(listOf(item)) }
+                    com.novelreader.ui.navigation.NavCache.clearChapters(item)
+                    val fresh = runCatching { contentRepository.chapterList(item) }
+                        .getOrDefault(emptyList())
+                    if (fresh.isEmpty()) {
+                        showToast("重新分章后目录为空")
+                        return@onSuccess
+                    }
+                    com.novelreader.ui.navigation.NavCache.putChapters(item, fresh)
+                    // 尽量留在正在读的那一章：先按标题找，找不到再按原下标兜底
+                    val oldTitle = currentChapter?.title
+                    val target = oldTitle?.let { t -> fresh.firstOrNull { it.title == t } }
+                        ?: fresh.getOrNull(currentIndex().coerceAtLeast(0))
+                        ?: fresh.first()
+                    init(item, fresh, target)
+                    val ruleName = com.novelreader.core.local.ChapterSplitRules.resolve(ruleId, pattern).name
+                    showToast("已按「$ruleName」重新分章：${fresh.size} 章")
+                }
+                .onFailure { e ->
+                    showToast("重新分章失败：${e.message ?: "未知错误"}")
+                }
+        }
+    }
+
     /** 轻量提示 */
     fun showToast(message: String) {
         _toast.value = message
@@ -886,8 +943,13 @@ class NovelReaderViewModel(
                         _content.value = ""
                         currentRaw = ""
                         _charCount.value = 0
-                        _error.value = "本章正文为空：该书源可能已失效，可在菜单中「换源」重试"
+                        // v1.9.8.3：源明确回绝（VIP / 付费 / 需登录）时说清原因。
+                        // 旧文案一律「源可能已失效」，把 VIP 章节也引去换源 / 修规则。
+                        _error.value = result.restrictedReason
+                            ?: "本章正文为空：该书源可能已失效，可在菜单中「换源」重试"
                     } else {
+                        // 正文拿到但被判受限（试读截断）：照常展示，另外提示一句
+                        result.restrictedReason?.let { showToast(it) }
                         putMemory(chapter.index, raw)
                         applyContent(raw, fromCache = false)
                         if (item != null && chapterCacheRepository != null) {
@@ -1296,9 +1358,9 @@ class NovelReaderViewModel(
             // 换源搜索用「模糊模式」——书名归一化一致的结果排最前，其次近似匹配。
             // 精确模式要求书名完全等于关键词，不同源书名带书名号/副标题时全部漏掉，
             // 导致换源候选为空（换源「没用」的根因）。
-            // 整体限时 60 秒：个别死源的挂起会超过单次读超时，不能陪它耗到底；
-            // 候选增量刷新——每完成一个源就刷新一次，不等全部搜完。
-            kotlinx.coroutines.withTimeoutOrNull(60_000) {
+            // 外层兜底 6 分钟（v1.9.8.2）：底层 searchWithProgress 的整体超时已按源数
+            // 动态放大，旧写死 60s 会把「搜全部书源」在半路掐断；候选仍是增量刷新。
+            kotlinx.coroutines.withTimeoutOrNull(360_000) {
                 contentRepository.searchWithProgress(
                     type = SourceType.NOVEL,
                     keyword = title,

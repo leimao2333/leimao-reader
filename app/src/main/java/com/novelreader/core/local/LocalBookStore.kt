@@ -45,9 +45,14 @@ class LocalBookStore(private val context: Context) {
          */
         private const val EPUB_META_MARKER = "#NR-EPUB-META#"
 
-        /** 章节标题正则：第X章/节/卷/回、序章、楔子、番外、Chapter N 等 */
+        /**
+         * 章节标题正则：第X章/节/回、序章、楔子、番外、Chapter N 等。
+         *
+         * 不含「卷 / 部 / 篇 / 集」：这些是分组的上一层，混进来会把整本书切成几卷
+         * （v1.9.8.1 修复「分卷当章节」）。纯分卷的书由 [ChapterDetector] 的卷级兜底处理。
+         */
         val CHAPTER_REGEX = Regex(
-            "^\\s*(第[0-9零一二三四五六七八九十百千万两]+\\s*[章节卷回集]|序章|楔子|引子|前言|后记|尾声|尾声了|终章|番外[篇外]?|Chapter\\s+\\d+|CHAPTER\\s+\\d+).{0,60}$"
+            "^\\s*(第[0-9零一二三四五六七八九十百千万两]+\\s*[章节回]|序章|楔子|引子|前言|后记|尾声|尾声了|终章|番外[篇外]?|Chapter\\s+\\d+|CHAPTER\\s+\\d+).{0,60}$"
         )
 
         /**
@@ -116,6 +121,10 @@ class LocalBookStore(private val context: Context) {
         val charset: String,
         val chapterCount: Int,
         val addedAt: Long,
+        /** 导入 / 重新分章时选中的分章规则 id（见 [ChapterSplitRules]） */
+        val splitRuleId: String = ChapterSplitRules.AUTO,
+        /** splitRuleId 为 [ChapterSplitRules.CUSTOM] 时用户输入的正则 */
+        val splitPattern: String = "",
     )
 
     /** 章节切分结果：标题 + 字符偏移区间（基于解码后的字符串） */
@@ -145,6 +154,8 @@ class LocalBookStore(private val context: Context) {
                     charset = o.get("charset")?.asString ?: "UTF-8",
                     chapterCount = o.get("chapterCount")?.asInt ?: 0,
                     addedAt = o.get("addedAt")?.asLong ?: 0L,
+                    splitRuleId = o.get("splitRuleId")?.asString ?: ChapterSplitRules.AUTO,
+                    splitPattern = o.get("splitPattern")?.asString ?: "",
                 )
             }
         }.getOrDefault(emptyList())
@@ -162,9 +173,14 @@ class LocalBookStore(private val context: Context) {
      * @return 导入成功的元数据
      * @throws IllegalArgumentException 文件为空 / 太大 / 解析失败
      */
-    suspend fun import(uri: Uri, displayName: String?): LocalBookMeta = withContext(Dispatchers.IO) {
+    suspend fun import(
+        uri: Uri,
+        displayName: String?,
+        ruleId: String = ChapterSplitRules.AUTO,
+        splitPattern: String = "",
+    ): LocalBookMeta = withContext(Dispatchers.IO) {
         val bytes = readUriBytes(uri)
-        importTxtBytes(bytes, displayName)
+        importTxtBytes(bytes, displayName, ruleId, splitPattern)
     }
 
     /**
@@ -188,9 +204,18 @@ class LocalBookStore(private val context: Context) {
      * 自己拿的是 txt 还是 epub；调用方拿不准时直接走这里即可。
      * 判据用 zip 魔数（`PK\x03\x04`）——EPUB 一定是 zip，而 TXT 不会是。
      */
-    suspend fun importAuto(uri: Uri, displayName: String?): LocalBookMeta = withContext(Dispatchers.IO) {
+    suspend fun importAuto(
+        uri: Uri,
+        displayName: String?,
+        ruleId: String = ChapterSplitRules.AUTO,
+        splitPattern: String = "",
+    ): LocalBookMeta = withContext(Dispatchers.IO) {
         val bytes = readUriBytes(uri)
-        if (looksLikeZip(bytes)) importEpubBytes(bytes, displayName) else importTxtBytes(bytes, displayName)
+        if (looksLikeZip(bytes)) {
+            importEpubBytes(bytes, displayName)
+        } else {
+            importTxtBytes(bytes, displayName, ruleId, splitPattern)
+        }
     }
 
     /** 读取 SAF Uri 的全部字节（读不到就抛，调用方已有同样的报错文案） */
@@ -203,7 +228,12 @@ class LocalBookStore(private val context: Context) {
         bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
 
     /** TXT 导入（字节 → 解码 → 切章 → 落盘 → 写索引） */
-    private fun importTxtBytes(bytes: ByteArray, displayName: String?): LocalBookMeta {
+    private fun importTxtBytes(
+        bytes: ByteArray,
+        displayName: String?,
+        ruleId: String = ChapterSplitRules.AUTO,
+        splitPattern: String = "",
+    ): LocalBookMeta {
         if (bytes.isEmpty()) throw IllegalArgumentException("文件为空")
         if (bytes.size > 64 * 1024 * 1024) throw IllegalArgumentException("文件过大（>64MB）")
 
@@ -222,7 +252,9 @@ class LocalBookStore(private val context: Context) {
             charset = charset,
             title = title,
             author = "本地导入",
-            chapterCount = parseChapters(text).size,
+            chapterCount = parseChapters(text, ruleId, splitPattern).size,
+            splitRuleId = ruleId,
+            splitPattern = splitPattern,
         )
     }
 
@@ -264,6 +296,8 @@ class LocalBookStore(private val context: Context) {
         title: String,
         author: String,
         chapterCount: Int,
+        splitRuleId: String = ChapterSplitRules.AUTO,
+        splitPattern: String = "",
     ): LocalBookMeta {
         val meta = LocalBookMeta(
             id = id,
@@ -273,6 +307,8 @@ class LocalBookStore(private val context: Context) {
             charset = charset,
             chapterCount = chapterCount,
             addedAt = System.currentTimeMillis(),
+            splitRuleId = splitRuleId,
+            splitPattern = splitPattern,
         )
         val all = getAll().toMutableList()
         all.removeAll { it.title == meta.title } // 同名覆盖旧导入
@@ -297,26 +333,69 @@ class LocalBookStore(private val context: Context) {
     /**
      * 解析章节：按标题行切分；无匹配时整本作为单章「全文」。
      *
-     * B9 起识别顺序是「EPUB 元数据 → 智能识别 → 旧正则 → 整本一章」：
+     * 识别顺序是「EPUB 元数据 → 用户选中的分章规则 → 智能识别 → 旧正则 → 整本一章」：
      * - EPUB 摊平文本尾部带着章节表，直接还原（最准，EPUB 自带目录本来就比正则可靠）；
+     * - 用户显式选了规则（含自定义正则）就先按规则切，切不出来再往下走，避免「选了规则却整本一章」；
      * - 其余交给 [ChapterDetector] 的多策略识别（支持第一卷 / Chapter 1 / 番外等旧正则认不出的形态）；
      * - 识别不到再退回旧正则，保证**老行为不丢**；
      * - 仍认不出则整本作为单章「全文」（与旧实现一致）。
+     *
+     * @param ruleId 分章规则 id（见 [ChapterSplitRules]），默认自动识别
+     * @param splitPattern ruleId 为 [ChapterSplitRules.CUSTOM] 时的自定义正则
      */
-    fun parseChapters(text: String): List<ParsedChapter> {
+    fun parseChapters(
+        text: String,
+        ruleId: String = ChapterSplitRules.AUTO,
+        splitPattern: String = "",
+    ): List<ParsedChapter> {
         // 1) EPUB 摊平文本：尾部带章节元数据，原样还原目录
         parseEpubMeta(text)?.let { return it }
 
-        // 2) 智能目录识别
+        // 2) 用户选中的规则
+        if (ruleId != ChapterSplitRules.AUTO) {
+            val rule = ChapterSplitRules.resolve(ruleId, splitPattern)
+            val marks = ChapterSplitRules.split(text, rule)
+            if (marks.isNotEmpty()) return buildChapters(text, marks)
+        }
+
+        // 3) 智能目录识别
         val marks = ChapterDetector.detect(text)
         if (marks.isNotEmpty()) return buildChapters(text, marks)
 
-        // 3) 旧正则兜底
+        // 4) 旧正则兜底
         val legacy = legacyChapterMarks(text)
         if (legacy.isNotEmpty()) return buildChapters(text, legacy)
 
-        // 4) 整本一章
+        // 5) 整本一章
         return listOf(ParsedChapter("全文", 0, text.length))
+    }
+
+    /**
+     * 按指定规则重新分章，并写回索引（v1.9.8.0）。
+     *
+     * EPUB 摊平的文本自带章节表，重新分章对它是无效操作：这里仍会走 [parseChapters]，
+     * 但结果与原来一致，调用方不需要额外判断。
+     *
+     * @return 更新后的元数据；书不存在时返回 null
+     */
+    suspend fun resplit(
+        id: String,
+        ruleId: String,
+        splitPattern: String = "",
+    ): LocalBookMeta? = withContext(Dispatchers.IO) {
+        val meta = getBook(id) ?: return@withContext null
+        val text = decode(bookFile(meta).readBytes()).first
+        val count = parseChapters(text, ruleId, splitPattern).size
+        val updated = meta.copy(
+            chapterCount = count,
+            splitRuleId = ruleId,
+            splitPattern = if (ruleId == ChapterSplitRules.CUSTOM) splitPattern else "",
+        )
+        val all = getAll().toMutableList()
+        val idx = all.indexOfFirst { it.id == updated.id }
+        if (idx >= 0) all[idx] = updated else all.add(updated)
+        saveIndex(all)
+        updated
     }
 
     /**
@@ -401,6 +480,8 @@ class LocalBookStore(private val context: Context) {
             o.addProperty("charset", m.charset)
             o.addProperty("chapterCount", m.chapterCount)
             o.addProperty("addedAt", m.addedAt)
+            o.addProperty("splitRuleId", m.splitRuleId)
+            o.addProperty("splitPattern", m.splitPattern)
             arr.add(o)
         }
         indexFile.writeText(arr.toString())

@@ -156,7 +156,13 @@ class JsonSourceAdapter(
                 if (raw.isBlank()) Log.w(TAG, "源 ${info.id} 正文为空：$url")
                 val cleaned = runCatching { HtmlSelectorEngine.removeElements(raw, rule.remove) }
                     .getOrDefault(raw)
-                ContentResult.novel(cleaned)
+                // v1.9.8.3：空正文 + 站点「VIP / 付费 / 请登录」话术 → 明确告知，别当成源失效
+                val kind = com.novelreader.core.text.PaywallDetector.detect(cleaned, body)
+                if (kind != null) {
+                    ContentResult.restricted(com.novelreader.core.text.PaywallDetector.message(kind))
+                } else {
+                    ContentResult.novel(cleaned)
+                }
             }
             // 漫画：提取图片列表
             rule.images != null -> {

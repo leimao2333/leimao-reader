@@ -1224,6 +1224,14 @@ private fun SourceEditDialog(viewModel: SourceManageViewModel) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // v1.9.8.3：网络书的「目录规则」就在这份文本里（legado 源为 ruleToc），
+                // 阅读页没有单独的目录规则按钮——那是本地书分章规则的入口，别找错地方。
+                Text(
+                    text = "目录规则：ruleToc（chapterList / chapterName / chapterUrl）；" +
+                        "正文规则：ruleContent。改完保存即生效。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
+                )
                 Spacer(Modifier.height(8.dp))
                 if (editingLoading) {
                     Box(

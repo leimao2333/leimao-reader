@@ -21,6 +21,52 @@ interface ProgressDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(progress: ProgressEntity)
 
+    /**
+     * 只更新「阅读位置」相关字段（v1.9.7.9），返回受影响行数（0 = 还没有这一行）。
+     *
+     * 为什么不整行 REPLACE：表里还有 `readSeconds`（本书累计阅读时长），它由另一条
+     * 独立的 UPDATE 累加。整行覆盖会把它清零，靠「先读后写」也保不住（中间夹一次
+     * 累加就丢）。这条 SQL 不碰该列，两条写路径互不干扰。
+     *
+     * 同时把 `updatedAt` 刷成当前时间 —— 书架按最近阅读排序就靠它。
+     */
+    @Query(
+        """
+        UPDATE progress SET
+            itemType = :itemType,
+            itemTitle = :itemTitle,
+            itemCover = :itemCover,
+            itemAuthor = :itemAuthor,
+            chapterUrl = :chapterUrl,
+            chapterTitle = :chapterTitle,
+            chapterIndex = :chapterIndex,
+            totalChapter = :totalChapter,
+            textPosition = :textPosition,
+            pageIndex = :pageIndex,
+            playPositionMs = :playPositionMs,
+            durationMs = :durationMs,
+            updatedAt = :updatedAt
+        WHERE sourceId = :sourceId AND itemId = :itemId
+        """
+    )
+    suspend fun updatePosition(
+        sourceId: String,
+        itemId: String,
+        itemType: String,
+        itemTitle: String,
+        itemCover: String?,
+        itemAuthor: String?,
+        chapterUrl: String,
+        chapterTitle: String,
+        chapterIndex: Int,
+        totalChapter: Int,
+        textPosition: Int,
+        pageIndex: Int,
+        playPositionMs: Long,
+        durationMs: Long,
+        updatedAt: Long = System.currentTimeMillis(),
+    ): Int
+
     @Query("DELETE FROM progress WHERE sourceId = :sourceId AND itemId = :itemId")
     suspend fun delete(sourceId: String, itemId: String)
 
@@ -58,6 +104,16 @@ interface ProgressDao {
      *
      * @param type 类型过滤；空字符串 = 不过滤（全部类型）
      */
+    /**
+     * 累加「本书累计阅读时长」（秒，v1.9.7.9）。
+     *
+     * 用 UPDATE 原地加，而不是先读再整行 REPLACE 写回：阅读页每翻几页就会结算一次，
+     * 整行覆盖会把同时进行的其它字段写入（章节 / 位置）冲掉。
+     * 没有该书的进度行时是空操作（进度行在开始阅读时就会创建）。
+     */
+    @Query("UPDATE progress SET readSeconds = readSeconds + :seconds WHERE sourceId = :sourceId AND itemId = :itemId")
+    suspend fun addReadSeconds(sourceId: String, itemId: String, seconds: Long)
+
     @Query(
         """
         SELECT p.sourceId, p.itemId, p.chapterTitle, p.chapterUrl, p.chapterIndex, p.totalChapter,

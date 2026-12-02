@@ -82,6 +82,13 @@ interface ProgressRepository {
     /** 读取进度 */
     suspend fun getProgress(sourceId: String, itemId: String): ReadingProgress?
 
+    /**
+     * 累加本书累计阅读时长（秒，v1.9.7.9）。
+     *
+     * 默认空实现：只关心进度的实现（测试替身 / 其它平台）不必理会它。
+     */
+    suspend fun addReadingSeconds(sourceId: String, itemId: String, seconds: Long) = Unit
+
     /** 删除某条阅读记录（最近阅读长按移除） */
     suspend fun removeProgress(sourceId: String, itemId: String)
 
@@ -119,6 +126,8 @@ data class ReadingProgress(
     val pageIndex: Int = 0,
     /** 最后更新时间戳（书架按最近阅读排序用） */
     val updatedAt: Long = 0L,
+    /** 本书累计阅读时长（秒，v1.9.7.9；书架「已读 x 小时 y 分」用） */
+    val readSeconds: Long = 0,
     /** 章节总数（0 = 未知） */
     val totalChapter: Int = 0,
 )

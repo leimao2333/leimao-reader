@@ -38,11 +38,13 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -105,6 +107,10 @@ fun BookShelfScreen(
     val progressMap by viewModel.progressMap.collectAsState()
     val lastChapterMap by viewModel.lastChapterMap.collectAsState()
     val chapterCountMap by viewModel.chapterCountMap.collectAsState()
+    // 书架是否显示「已读 x 小时 y 分」（设置项，默认开；v1.9.7.9）
+    val showReadTime by viewModel.showReadTime.collectAsState()
+    // 是否正在检查书源更新（刷新按钮转圈；v1.9.7.9）
+    val refreshing by viewModel.refreshing.collectAsState()
     // 智能伴生分组（C6）：分组 → 成员（用于 chips 数量）、itemKey → 分组（用于过滤）、当前选中项
     val companionGroups by viewModel.companionGroups.collectAsState()
     val companionGroupOf by viewModel.companionGroupOf.collectAsState()
@@ -131,6 +137,17 @@ fun BookShelfScreen(
             snackbarHostState.showSnackbar(it)
             viewModel.dismissImportMessage()
         }
+    }
+
+    // 回前台刷新进度（v1.9.7.9）：从阅读页返回时 books 表没有变化、列表 Flow 不会重发，
+    // 不主动重读进度的话「最近阅读」排序会停在旧顺序上。
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) viewModel.refreshProgress()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // 本地 TXT 文件选择器（SAF）
@@ -455,6 +472,20 @@ fun BookShelfScreen(
                                 }
                             }
                         }
+                        // 检查源更新（v1.9.7.9）：强制问源，把网络书籍的最新章节 / 章节数拉回来
+                        IconButton(
+                            onClick = { viewModel.refreshFromSources() },
+                            enabled = !refreshing,
+                        ) {
+                            if (refreshing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.width(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(Icons.Filled.Refresh, contentDescription = "检查书源更新")
+                            }
+                        }
                         Box {
                             IconButton(onClick = { sortMenuOpen = true }) {
                                 Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "排序")
@@ -650,7 +681,8 @@ fun BookShelfScreen(
                         selecting = true
                         selectedKeys = toggleKey(selectedKeys, item.itemKey())
                     },
-                    onRemove = { item -> pendingDelete = listOf(item) }
+                    onRemove = { item -> pendingDelete = listOf(item) },
+                    showReadTime = showReadTime,
                 )
                 else -> BookGrid(
                     books = filtered,
@@ -673,6 +705,7 @@ fun BookShelfScreen(
                         selecting = true
                         selectedKeys = toggleKey(selectedKeys, item.itemKey())
                     },
+                    showReadTime = showReadTime,
                 )
             }
         }
@@ -784,6 +817,8 @@ internal fun BookGrid(
     selectedKeys: Set<String>,
     onClick: (MediaItem) -> Unit,
     onLongClick: (MediaItem) -> Unit,
+    /** 是否显示「已读 x 小时 y 分」（设置项，默认开；v1.9.7.9） */
+    showReadTime: Boolean = false,
 ) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns.coerceIn(2, 6)),
@@ -803,6 +838,7 @@ internal fun BookGrid(
                 selecting = selecting,
                 onClick = { onClick(item) },
                 onLongClick = { onLongClick(item) },
+                showReadTime = showReadTime,
             )
         }
     }
@@ -819,6 +855,8 @@ internal fun BookGridCell(
     selecting: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    /** 是否显示「已读 x 小时 y 分」（设置项，默认开；v1.9.7.9） */
+    showReadTime: Boolean = false,
 ) {
     Column(
         modifier = Modifier
@@ -911,6 +949,18 @@ internal fun BookGridCell(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            // 累计阅读时长（v1.9.7.9）：满 1 分钟才显示，避免新书一排「已读 0 分钟」
+            if (showReadTime) {
+                formatReadDuration(progress.readSeconds)?.let { label ->
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         } else {
             Spacer(Modifier.height(4.dp))
             Text(
@@ -1020,6 +1070,8 @@ private fun BookList(
     onClick: (MediaItem) -> Unit,
     onLongClick: (MediaItem) -> Unit,
     onRemove: (MediaItem) -> Unit,
+    /** 是否显示「已读 x 小时 y 分」（设置项，默认开；v1.9.7.9） */
+    showReadTime: Boolean = false,
 ) {
     androidx.compose.foundation.lazy.LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1124,6 +1176,21 @@ private fun BookList(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        // 累计阅读时长（v1.9.7.9）
+                        if (showReadTime) {
+                            progress?.let { p ->
+                                formatReadDuration(p.readSeconds)?.let { label ->
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                     }
                     if (!selecting) {
                         Button(onClick = { onClick(item) }) { Text("阅读") }
@@ -1147,6 +1214,25 @@ internal fun progressLabel(progress: ReadingProgress, chapterCount: Int?): Strin
 internal fun progressFraction(progress: ReadingProgress, chapterCount: Int?): Float? {
     if (chapterCount == null || chapterCount <= 0) return null
     return ((progress.chapterIndex + 1).toFloat() / chapterCount).coerceIn(0f, 1f)
+}
+
+/**
+ * 「已读 x 小时 y 分」文案（v1.9.7.9）。
+ *
+ * 不足 1 分钟返回 null —— 刚加进书架的书没必要挂一行「已读 0 分钟」；
+ * 超过 100 小时也只显示到分钟，不做「x 天」这种更抽象的换算
+ * （书架是给自己看的，天级换算反而失去信息量）。
+ */
+internal fun formatReadDuration(seconds: Long): String? {
+    if (seconds < 60) return null
+    val totalMinutes = seconds / 60
+    val hours = totalMinutes / 60
+    val minutes = (totalMinutes % 60).toInt()
+    return when {
+        hours > 0 && minutes > 0 -> "已读 $hours 小时 $minutes 分"
+        hours > 0 -> "已读 $hours 小时"
+        else -> "已读 $minutes 分钟"
+    }
 }
 
 private fun toggleKey(set: Set<String>, key: String): Set<String> =

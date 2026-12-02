@@ -52,4 +52,11 @@ data class ProgressEntity(
     val durationMs: Long = 0,
     /** 更新时间戳 */
     val updatedAt: Long = System.currentTimeMillis(),
+    /**
+     * 这本书的累计阅读时长（秒，v1.9.7.9）。
+     *
+     * 书架气泡上的「已读 3 小时 20 分」就用它；只累加**真的在阅读页停留**的时间
+     * （见阅读页 flushReadTime），与全局累计时长 `novel_read_seconds` 口径一致。
+     */
+    val readSeconds: Long = 0,
 )

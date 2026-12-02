@@ -128,6 +128,9 @@ class PreferencesManager(private val context: Context) {
         /** 累计阅读时长（秒，全局） */
         val KEY_NOVEL_READ_SECONDS = longPreferencesKey("novel_read_seconds")
 
+        /** 书架是否显示「已阅读时长」（v1.9.7.9，默认开） */
+        val KEY_BOOKSHELF_SHOW_READ_TIME = booleanPreferencesKey("bookshelf_show_read_time")
+
         /** 小说预缓存话数（向后预取接下来 N 章，0~10，默认 3；v1.6.0.0，v1.8.8.5 上限 5→10） */
         val KEY_NOVEL_PRELOAD_CHAPTERS = intPreferencesKey("novel_preload_chapters")
 
@@ -543,6 +546,9 @@ class PreferencesManager(private val context: Context) {
         const val DEFAULT_FOLLOW_INTERVAL_HOURS = 12
         /** 默认小说预缓存话数（v1.6.0.0） */
         const val DEFAULT_NOVEL_PRELOAD_CHAPTERS = 3
+
+        /** 书架默认显示「已阅读时长」（v1.9.7.9） */
+        const val DEFAULT_BOOKSHELF_SHOW_READ_TIME = true
         /** 默认视频预加载集数（v1.6.0.0） */
         const val DEFAULT_VIDEO_PREFETCH_AHEAD = 3
         /** 模糊搜索默认开启 */
@@ -1129,6 +1135,19 @@ class PreferencesManager(private val context: Context) {
     suspend fun addNovelReadSeconds(delta: Long) {
         if (delta <= 0) return
         context.dataStore.edit { it[KEY_NOVEL_READ_SECONDS] = (it[KEY_NOVEL_READ_SECONDS] ?: 0L) + delta }
+    }
+
+    /**
+     * 书架是否显示「已阅读时长」（v1.9.7.9，默认开）。
+     *
+     * 时长按书累计，存在进度表的 `readSeconds` 列；这个开关只控制**要不要显示**，
+     * 关闭期间照样继续计时（用户再打开时数据是连续的，不会出现缺口）。
+     */
+    val bookshelfShowReadTimeFlow: Flow<Boolean> = context.dataStore.data
+        .map { it[KEY_BOOKSHELF_SHOW_READ_TIME] ?: DEFAULT_BOOKSHELF_SHOW_READ_TIME }
+
+    suspend fun setBookshelfShowReadTime(value: Boolean) {
+        context.dataStore.edit { it[KEY_BOOKSHELF_SHOW_READ_TIME] = value }
     }
 
     /** 小说预缓存话数（向后预取接下来 N 章，0~10，默认 3；v1.6.0.0，v1.8.8.5 上限 5→10） */

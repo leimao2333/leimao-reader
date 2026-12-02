@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Source
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -159,6 +161,10 @@ fun HomeScreen(
     val progressMap by viewModel.progressMap.collectAsState()
     val lastChapterMap by viewModel.lastChapterMap.collectAsState()
     val chapterCountMap by viewModel.chapterCountMap.collectAsState()
+    // 书架是否显示「已读 x 小时 y 分」（设置项，默认开；v1.9.7.9）
+    val showReadTime by viewModel.showReadTime.collectAsState()
+    // 是否正在检查书源更新（书架刷新按钮转圈；v1.9.7.9）
+    val refreshing by viewModel.refreshing.collectAsState()
 
     // 影视首页状态（v1.3.3.0，MoonTV 风格）
     val videoHomeState by viewModel.videoHome.collectAsState()
@@ -540,6 +546,9 @@ fun HomeScreen(
                                 }
                             }
                         },
+                        showReadTime = showReadTime,
+                        refreshing = refreshing,
+                        onRefreshShelf = { viewModel.refreshFromSources() },
                     )
                 }
 
@@ -887,6 +896,11 @@ private fun BookshelfContent(
     onDeleteSelected: (List<MediaItem>) -> Unit = {},
     onMoveGroupSelected: (List<MediaItem>) -> Unit = {},
     onItemClick: (MediaItem) -> Unit,
+    /** 是否显示「已读 x 小时 y 分」（设置项，默认开；v1.9.7.9） */
+    showReadTime: Boolean = false,
+    /** 是否正在检查书源更新（v1.9.7.9） */
+    refreshing: Boolean = false,
+    onRefreshShelf: () -> Unit = {},
 ) {
     // 按当前 tab 类型过滤
     val typeFiltered = books.filter { it.type == currentType }
@@ -917,8 +931,18 @@ private fun BookshelfContent(
         "" -> typeFiltered.filter { it.groupName.isBlank() }
         else -> typeFiltered.filter { it.groupName == selectedGroup }
     }
-    val filtered = if (companionFilter == null) groupFiltered
-    else groupFiltered.filter { companionOf[it.itemKey()] == companionFilter }
+    // v1.9.7.9：**按最近阅读冒泡**。此前这里直接沿用收藏表的顺序（加入时间倒序），
+    // 读完一章回来，书还停在原地 —— 首页书架是「最常用」的那一屏，用户要的是
+    // 「刚看的排第一」。独立书架页有排序菜单，这里保持一致口径：进度新的在前，
+    // 没读过的按加入时间倒序垫后。
+    val filtered = remember(groupFiltered, companionFilter, companionOf, progressMap) {
+        val base = if (companionFilter == null) groupFiltered
+        else groupFiltered.filter { companionOf[it.itemKey()] == companionFilter }
+        base.sortedWith(
+            compareByDescending<MediaItem> { progressMap[it.itemKey()]?.updatedAt ?: 0L }
+                .thenByDescending { it.addedAt },
+        )
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -963,6 +987,21 @@ private fun BookshelfContent(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) {
                     Text("加载本地资源", style = MaterialTheme.typography.labelMedium)
+                }
+                // 检查书源更新（v1.9.7.9）：强制问源，拉回网络书籍的最新章节
+                IconButton(onClick = onRefreshShelf, enabled = !refreshing) {
+                    if (refreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.width(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "检查书源更新",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
                 IconButton(onClick = onToggleSelectMode) {
                     Icon(
@@ -1065,6 +1104,7 @@ private fun BookshelfContent(
                     onLongClick = { item ->
                         if (selecting) onItemClick(item) else onAssignGroup(item)
                     },
+                    showReadTime = showReadTime,
                 )
             } else {
                 // 列表形式（复用书架网格 cell 的封面+信息，简化）
@@ -1087,6 +1127,7 @@ private fun BookshelfContent(
                             onLongClick = {
                                 if (selecting) onItemClick(item) else onAssignGroup(item)
                             },
+                            showReadTime = showReadTime,
                         )
                     }
                 }

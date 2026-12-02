@@ -2376,8 +2376,10 @@ private fun buildReaderText(
             }
         }
         val line = raw.trimStart('\u3000', ' ', '\t')
-        val invalidIndent = indent && line.isNotEmpty() && !raw.startsWith("\u3000\u3000")
-        if (invalidIndent) builder.append("\u3000\u3000")
+        // v1.9.7.9：先统一去掉原文自带的行首空白，再按开关补 2 个全角空格。
+        // 旧逻辑「原文已缩进就不补」但前面已经把空白 trim 掉了 —— 结果带缩进的段落
+        // 反而一个字都不缩进，同一章里缩进时有时无（本地 TXT 尤其明显）。
+        if (indent && line.isNotEmpty()) builder.append("\u3000\u3000")
         builder.append(line)
     }
     return builder.toAnnotatedString()

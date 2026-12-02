@@ -209,8 +209,21 @@ interface ContentRepository {
     /** 获取详情 */
     suspend fun detail(item: MediaItem): MediaItem
 
-    /** 获取目录 */
-    suspend fun chapterList(item: MediaItem): List<ChapterItem>
+    /**
+     * 获取目录。
+     *
+     * @param forceRefresh true = **跳过本地缓存**，直接问源（书架「刷新」按钮用；
+     *   v1.9.7.9 起目录默认「陈旧也先用」，不强制的话按钮刷新不出新章节）
+     */
+    suspend fun chapterList(item: MediaItem, forceRefresh: Boolean = false): List<ChapterItem>
+
+    /**
+     * 只读目录缓存（v1.9.7.9）：不联网、也不看有效期，没有就返回空。
+     *
+     * 书架 / 首页点书时先用它判断「能不能秒开」：命中就直接进阅读页，
+     * 不必先发一次目录请求再导航（那是「点一下几秒没反应」的主因）。
+     */
+    suspend fun cachedChapterList(item: MediaItem): List<ChapterItem> = emptyList()
 
     /** 获取正文 */
     suspend fun content(chapter: ChapterItem): ContentResult

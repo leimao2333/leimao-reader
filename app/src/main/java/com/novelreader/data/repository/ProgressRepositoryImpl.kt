@@ -37,27 +37,58 @@ class ProgressRepositoryImpl(
         pageIndex: Int,
         totalChapter: Int,
     ) {
-        progressDao.insert(
-            ProgressEntity(
-                sourceId = sourceId,
-                itemId = itemId,
-                // 统一存小写：与 books.type、历史迁移里的数据保持一致。
-                // 调用方传的是 SourceType.name（大写），此前直接落库导致
-                // 「按类型查最近阅读」因大小写不匹配而恒为空。
-                itemType = itemType.lowercase(),
-                itemTitle = itemTitle,
-                itemCover = itemCover,
-                itemAuthor = itemAuthor,
-                chapterUrl = chapterUrl,
-                chapterTitle = chapterTitle,
-                chapterIndex = chapterIndex,
-                totalChapter = totalChapter,
-                textPosition = textPosition,
-                pageIndex = pageIndex,
-                playPositionMs = playPositionMs,
-                durationMs = durationMs,
-            )
+        // v1.9.7.9：先按「已有行 → 只更新位置字段」写。
+        // 为什么不再整行 REPLACE：那张表多了 `readSeconds`（本书累计阅读时长），
+        // 整行覆盖会把它清零，而「读时长」与「存进度」是两条独立的写路径，
+        // 靠先读后写保不住（读和写之间夹一次累加就丢）。UPDATE 不碰该列，天然安全。
+        val updated = progressDao.updatePosition(
+            sourceId = sourceId,
+            itemId = itemId,
+            // 统一存小写：与 books.type、历史迁移里的数据保持一致。
+            // 调用方传的是 SourceType.name（大写），此前直接落库导致
+            // 「按类型查最近阅读」因大小写不匹配而恒为空。
+            itemType = itemType.lowercase(),
+            itemTitle = itemTitle,
+            itemCover = itemCover,
+            itemAuthor = itemAuthor,
+            chapterUrl = chapterUrl,
+            chapterTitle = chapterTitle,
+            chapterIndex = chapterIndex,
+            totalChapter = totalChapter,
+            textPosition = textPosition,
+            pageIndex = pageIndex,
+            playPositionMs = playPositionMs,
+            durationMs = durationMs,
         )
+        if (updated == 0) {
+            runCatching {
+                progressDao.insert(
+                    ProgressEntity(
+                        sourceId = sourceId,
+                        itemId = itemId,
+                        itemType = itemType.lowercase(),
+                        itemTitle = itemTitle,
+                        itemCover = itemCover,
+                        itemAuthor = itemAuthor,
+                        chapterUrl = chapterUrl,
+                        chapterTitle = chapterTitle,
+                        chapterIndex = chapterIndex,
+                        totalChapter = totalChapter,
+                        textPosition = textPosition,
+                        pageIndex = pageIndex,
+                        playPositionMs = playPositionMs,
+                        durationMs = durationMs,
+                    )
+                )
+            }.onFailure {
+                // 并发插入撞唯一索引：对方已经建好行，退回去更新一次即可
+                progressDao.updatePosition(
+                    sourceId, itemId, itemType.lowercase(), itemTitle, itemCover, itemAuthor,
+                    chapterUrl, chapterTitle, chapterIndex, totalChapter,
+                    textPosition, pageIndex, playPositionMs, durationMs,
+                )
+            }
+        }
         // 中信号：真的读到了这一章，说明这部作品有吸引力
         runCatching {
             val parsedType = runCatching { SourceType.valueOf(itemType.uppercase()) }
@@ -88,7 +119,19 @@ class ProgressRepositoryImpl(
             pageIndex = entity.pageIndex,
             updatedAt = entity.updatedAt,
             totalChapter = entity.totalChapter,
+            readSeconds = entity.readSeconds,
         )
+    }
+
+    /**
+     * 累加本书阅读时长（秒，v1.9.7.9）。
+     *
+     * 阅读页在「离开页面 / 切后台」时结算一次停留时长；这里用原子 UPDATE 累加，
+     * 不走读改写，避免和同时保存的章节位置互相覆盖。
+     */
+    override suspend fun addReadingSeconds(sourceId: String, itemId: String, seconds: Long) {
+        if (seconds <= 0) return
+        progressDao.addReadSeconds(sourceId, itemId, seconds)
     }
 
     override suspend fun removeProgress(sourceId: String, itemId: String) {

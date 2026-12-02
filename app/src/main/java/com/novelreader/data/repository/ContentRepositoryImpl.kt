@@ -19,7 +19,9 @@ import com.novelreader.domain.repository.ContentRepository
 import com.novelreader.domain.repository.SourceEnumeration
 import com.novelreader.source.manager.SourceManager
 import com.novelreader.source.search.FuzzyMatch
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -52,6 +54,17 @@ class ContentRepositoryImpl(
     /** 本地漫画库（D20）；为空则本地漫画不可用 */
     private val localComicStore: com.novelreader.core.local.LocalComicStore? = null,
 ) : ContentRepository {
+
+    /**
+     * 目录后台刷新的载体（v1.9.7.9）。
+     *
+     * 用应用级协程而不是调用方的 scope：进书后用户随时可能退出阅读页，
+     * 调用方被打断不该让「刷新目录」白跑一趟。异常一律静默（旧目录仍可用）。
+     */
+    private val chapterRefreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** 每本书最近一次触发后台刷新的时刻（限频用）：`sourceId\u0000itemId` → 时间戳 */
+    private val chapterRefreshAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /**
      * 取适配器：优先在线源；找不到时回退本地书库（v1.2.0.0），
@@ -426,60 +439,101 @@ class ContentRepositoryImpl(
 
     private fun coverKey(item: MediaItem) = "${item.sourceId}\u0000${item.id.ifBlank { item.detailUrl }}"
 
-    override suspend fun chapterList(item: MediaItem): List<ChapterItem> =
+    override suspend fun chapterList(item: MediaItem, forceRefresh: Boolean): List<ChapterItem> =
         withContext(Dispatchers.IO) {
-            // v1.8.8.5：**先本地、后网络**。
-            // 目录动辄几百上千章，网络请求是「点书没反应」的最大来源；
-            // 缓存新鲜（[CHAPTER_LIST_TTL_MS] 内）就直接返回，进书是毫秒级。
-            // 过期或没缓存才走网络，成功后回写。
-            chapterListCache?.let { dao ->
-                val cached = runCatching { dao.get(item.sourceId, item.id) }.getOrNull()
-                if (cached != null &&
-                    System.currentTimeMillis() - cached.cachedAt < CHAPTER_LIST_TTL_MS
-                ) {
-                    val parsed = runCatching {
-                        GSON.fromJson(cached.json, Array<ChapterItem>::class.java)?.toList()
-                    }.getOrNull()
-                    if (!parsed.isNullOrEmpty()) {
-                        // v1.9.8.2：老缓存里可能还有「卷名当章节」的目录，读出来时同样归一化
-                        return@withContext com.novelreader.core.util.ChapterListNormalizer.normalize(parsed)
-                    }
+            // 书架「刷新」按钮：明确要求看源上最新目录，直接走网络并回写缓存
+            if (forceRefresh) return@withContext fetchChapterList(item)
+            // v1.9.7.9：**陈旧也算命中**（stale-while-revalidate）。
+            // 旧逻辑「超过 30 分钟一律走网络」，于是每次进老书都要等一次目录请求 ——
+            // 几百上千章的站点要 1~5 秒，用户看到的就是「点一下半天没反应」。
+            // 现在只要本地有目录就先返回（毫秒级），过期了在**后台**悄悄刷新，
+            // 下次进书就是最新目录；拿不到缓存时才真的等网络。
+            val cached = readCachedChapterList(item)
+            if (cached != null) {
+                if (System.currentTimeMillis() - cached.second >= CHAPTER_LIST_TTL_MS) {
+                    refreshChapterListInBackground(item)
                 }
+                return@withContext cached.first
             }
-
-            val adapter = resolveAdapter(item.sourceId)
-            if (adapter == null) {
-                // 同上：适配器拿不到时会返回空目录，若不记原因，UI 会误报
-                // 「该源没有返回任何章节，可能源已失效」——把用户引到错误的排查方向。
-                SourceErrorLog.record(
-                    item.sourceId, "目录",
-                    IllegalStateException("源未加载（可能已在源管理里被删除 / 禁用）"),
-                )
-                return@withContext emptyList()
-            }
-            // v1.7.1.0：失败时记一笔真实异常，让 UI 能把「源报错」与「确实没目录」区分开
-            val result = runCatching { adapter.chapterList(item) }
-                .onSuccess { SourceErrorLog.clear(item.sourceId) }
-                .onFailure { SourceErrorLog.record(item.sourceId, "目录", it) }
-                .getOrDefault(emptyList())
-                .let { com.novelreader.core.util.ChapterListNormalizer.normalize(it) }
-            // 只有真正拿到目录才写缓存：空结果写进去会让「源临时抽风」变成 30 分钟空目录
-            if (result.isNotEmpty()) {
-                chapterListCache?.let { dao ->
-                    runCatching {
-                        dao.put(
-                            com.novelreader.data.model.ChapterListCacheEntity(
-                                sourceId = item.sourceId,
-                                itemId = item.id,
-                                json = GSON.toJson(result),
-                                count = result.size,
-                            )
-                        )
-                    }
-                }
-            }
-            result
+            fetchChapterList(item)
         }
+
+    /**
+     * 只读目录缓存（不联网、也不看有效期）。
+     *
+     * 书架 / 首页点书时用它做「秒开」判断：有缓存就直接进阅读页，
+     * 不必先发一次目录请求再导航。
+     */
+    override suspend fun cachedChapterList(item: MediaItem): List<ChapterItem> =
+        withContext(Dispatchers.IO) { readCachedChapterList(item)?.first.orEmpty() }
+
+    /** 读缓存：返回 (目录, 写入时间)；没有或解析失败返回 null */
+    private suspend fun readCachedChapterList(item: MediaItem): Pair<List<ChapterItem>, Long>? {
+        val dao = chapterListCache ?: return null
+        val row = runCatching { dao.get(item.sourceId, item.id) }.getOrNull() ?: return null
+        val parsed = runCatching {
+            GSON.fromJson(row.json, Array<ChapterItem>::class.java)?.toList()
+        }.getOrNull()
+        if (parsed.isNullOrEmpty()) return null
+        // v1.9.8.2：老缓存里可能还有「卷名当章节」的目录，读出来时同样归一化
+        val normalized = com.novelreader.core.util.ChapterListNormalizer.normalize(parsed)
+        if (normalized.isEmpty()) return null
+        return normalized to row.cachedAt
+    }
+
+    /** 真正走网络取目录，成功后回写缓存 */
+    private suspend fun fetchChapterList(item: MediaItem): List<ChapterItem> {
+        val adapter = resolveAdapter(item.sourceId)
+        if (adapter == null) {
+            // 同上：适配器拿不到时会返回空目录，若不记原因，UI 会误报
+            // 「该源没有返回任何章节，可能源已失效」——把用户引到错误的排查方向。
+            SourceErrorLog.record(
+                item.sourceId, "目录",
+                IllegalStateException("源未加载（可能已在源管理里被删除 / 禁用）"),
+            )
+            return emptyList()
+        }
+        // v1.7.1.0：失败时记一笔真实异常，让 UI 能把「源报错」与「确实没目录」区分开
+        val result = runCatching { adapter.chapterList(item) }
+            .onSuccess { SourceErrorLog.clear(item.sourceId) }
+            .onFailure { SourceErrorLog.record(item.sourceId, "目录", it) }
+            .getOrDefault(emptyList())
+            .let { com.novelreader.core.util.ChapterListNormalizer.normalize(it) }
+        // 只有真正拿到目录才写缓存：空结果写进去会让「源临时抽风」变成空目录
+        if (result.isNotEmpty()) {
+            chapterListCache?.let { dao ->
+                runCatching {
+                    dao.put(
+                        com.novelreader.data.model.ChapterListCacheEntity(
+                            sourceId = item.sourceId,
+                            itemId = item.id,
+                            json = GSON.toJson(result),
+                            count = result.size,
+                        )
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * 后台刷新目录缓存（v1.9.7.9）。
+     *
+     * 只在「有旧缓存但已过期」时触发，两分钟内同一本书只补一次，
+     * 免得书架一次预热几十本把请求打爆。失败静默（旧目录还能用）。
+     */
+    private fun refreshChapterListInBackground(item: MediaItem) {
+        val key = "${item.sourceId}\u0000${item.id}"
+        val now = System.currentTimeMillis()
+        val last = chapterRefreshAt[key]
+        if (last != null && now - last < CHAPTER_REFRESH_MIN_GAP_MS) return
+        chapterRefreshAt[key] = now
+        chapterRefreshScope.launch {
+            runCatching { fetchChapterList(item) }
+            chapterRefreshAt[key] = System.currentTimeMillis()
+        }
+    }
 
 
     override suspend fun chapterLines(item: MediaItem): List<ChapterLine> =
@@ -875,6 +929,15 @@ class ContentRepositoryImpl(
          * 抢带宽；4 路下补 12 条通常 2~4 秒收工，用户已经在看列表，感知不到。
          */
         const val COVER_BACKFILL_CONCURRENCY = 4
+
+        /**
+         * 同一本书后台刷新目录的最小间隔（v1.9.7.9）。
+         *
+         * 书架一次预热几十本、用户可能连续点几本，间隔太短就会对同一站点
+         * 连发目录请求；两分钟足够挡住重复，又不至于让新章节等太久
+         * （缓存新鲜度由 [CHAPTER_LIST_TTL_MS] 决定，正常情况下到期后只补一次）。
+         */
+        const val CHAPTER_REFRESH_MIN_GAP_MS = 2 * 60 * 1000L
 
         /**
          * 单条补封面的耗时上限（毫秒，v1.8.2.0）。

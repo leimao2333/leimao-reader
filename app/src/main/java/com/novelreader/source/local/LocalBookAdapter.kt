@@ -75,7 +75,10 @@ class LocalBookAdapter(
         val body = text.lineSequence()
             .dropWhile { it.isBlank() || it.trim() == chapter.title }
             .joinToString("\n")
-        return ContentResult.novel(body.ifBlank { text })
+        // v1.9.7.9：下载站 TXT 常是「每 40 字硬换行」，一段被拆成好几行，
+        // 阅读页逐行补缩进就变成「每行都缩进」。这里先还原成一段一行（判不准原样返回）。
+        val merged = com.novelreader.core.text.HardWrapMerger.merge(body.ifBlank { text })
+        return ContentResult.novel(merged)
     }
 
     /** 构造本地书的 MediaItem（加入书架 / 详情页用） */

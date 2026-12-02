@@ -39,7 +39,7 @@ import com.novelreader.data.model.SourceEntity
         ChapterListCacheEntity::class,
         BookNoteEntity::class,
     ],
-    version = 20,
+    version = 21,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -459,6 +459,18 @@ abstract class AppDatabase : RoomDatabase() {
                     )
                     """.trimIndent(),
                 )
+            }
+        }
+
+        /**
+         * v20 -> v21：进度表新增「本书累计阅读时长」（秒，v1.9.7.9）。
+         *
+         * 只加一列、默认 0：老数据升上来是 0，之后每读一次按实际停留时间累加，
+         * 不做任何回填（以前的阅读时长确实没按书记录过，编不出来）。
+         */
+        val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE progress ADD COLUMN readSeconds INTEGER NOT NULL DEFAULT 0")
             }
         }
 

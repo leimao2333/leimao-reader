@@ -451,6 +451,22 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(24.dp))
 
+            // ===== 书架 =====
+            SectionTitle("书架")
+            // 已阅读时长（v1.9.7.9）：按书累计，关闭只影响显示，计时照旧
+            val bookshelfShowReadTime by viewModel.bookshelfShowReadTime.collectAsState()
+            SettingRow(
+                title = "显示已阅读时长",
+                subtitle = "书架条目下显示「已读 x 小时 y 分」（按这本书累计，只算在阅读页停留的时间）",
+            ) {
+                Switch(
+                    checked = bookshelfShowReadTime,
+                    onCheckedChange = { viewModel.setBookshelfShowReadTime(it) },
+                )
+            }
+
+            Spacer(Modifier.height(24.dp))
+
             // ===== 小说 =====
             SectionTitle("小说阅读")
             // 翻页方式（v1.8.7.9，待办 #31）：以前只能在阅读页菜单里改，设置页没有入口。

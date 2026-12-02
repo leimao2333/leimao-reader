@@ -78,6 +78,14 @@ class BookShelfViewModel(
     private val _splitPattern = MutableStateFlow("")
     val splitPattern: StateFlow<String> = _splitPattern.asStateFlow()
 
+    /** 是否在书架上显示「已读 x 小时 y 分」（v1.9.7.9，设置项，默认开） */
+    private val _showReadTime = MutableStateFlow(true)
+    val showReadTime: StateFlow<Boolean> = _showReadTime.asStateFlow()
+
+    /** 是否正在「检查源更新」（书架刷新按钮转圈用，v1.9.7.9） */
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
     // ===== 分组（v1.8.3.0 待办 #6：小说 / 漫画 / 视频分组完全分开） =====
 
     /** 当前分组 tab 对应的类型（null = 全部，合并三类分组名去重） */
@@ -193,6 +201,10 @@ class BookShelfViewModel(
             viewModelScope.launch {
                 prefs.localSplitPatternFlow.collect { _splitPattern.value = it }
             }
+            // 书架「已阅读时长」显示开关（v1.9.7.9）
+            viewModelScope.launch {
+                prefs.bookshelfShowReadTimeFlow.collect { _showReadTime.value = it }
+            }
         }
     }
 
@@ -210,19 +222,37 @@ class BookShelfViewModel(
         viewModelScope.launch {
             bookRepository.observeBookshelf().collectLatest { list ->
                 _books.value = list
-                // 并发查询进度（此前串行逐条，书多时累积延迟；v1.4.8.0 改并发）
-                val map = coroutineScope {
-                    list.map { item -> async {
-                        progressRepository.getProgress(item.sourceId, item.id)?.let { itemKey(item) to it }
-                    } }.awaitAll().filterNotNull().toMap()
-                }
-                _progressMap.value = map
-                // 进度与列表同时更新，顺手刷新智能分组快照（C6），避免两处数据不同步
-                val (groups, groupOf) = computeCompanionGroups(list, map)
-                _companionGroups.value = groups
-                _companionGroupOf.value = groupOf
+                loadProgress(list)
             }
         }
+    }
+
+    /**
+     * 重新读取进度并刷新依赖它的数据（v1.9.7.9）。
+     *
+     * 为什么需要单独一个入口：书架列表来自 `books` 表，而「最近阅读」排序用的是
+     * `progress` 表的时间戳 —— 读完一章回书架时 `books` 表没有任何变化，
+     * 上面那条 Flow **不会重新发射**，进度快照就一直是旧的，排序自然不对。
+     * 书架页在 ON_RESUME 时调它，回到书架立刻按刚读过的书重排。
+     */
+    fun refreshProgress() {
+        val list = _books.value
+        if (list.isEmpty()) return
+        viewModelScope.launch { loadProgress(list) }
+    }
+
+    /** 并发查询进度 → 刷新进度快照与智能分组（C6），两处数据必须同步 */
+    private suspend fun loadProgress(list: List<MediaItem>) {
+        // 并发查询（此前串行逐条，书多时累积延迟；v1.4.8.0 改并发）
+        val map = coroutineScope {
+            list.map { item -> async {
+                progressRepository.getProgress(item.sourceId, item.id)?.let { itemKey(item) to it }
+            } }.awaitAll().filterNotNull().toMap()
+        }
+        _progressMap.value = map
+        val (groups, groupOf) = computeCompanionGroups(list, map)
+        _companionGroups.value = groups
+        _companionGroupOf.value = groupOf
     }
 
     /** 导入结果提示（UI 展示后自动消失） */
@@ -458,6 +488,16 @@ class BookShelfViewModel(
             return
         }
         viewModelScope.launch {
+            // v1.9.7.9：先吃**持久**目录缓存（本地库读，毫秒级）。内存预热缓存只覆盖
+            // 本次进程里看过的书，冷启动后第一下点书必然落空 —— 旧实现这时直接发网络
+            // 请求，几百章的站点要等好几秒。命中缓存就立刻导航，正文交给阅读页自己加载。
+            val persisted = runCatching { contentRepository.cachedChapterList(item) }
+                .getOrDefault(emptyList())
+            if (persisted.isNotEmpty()) {
+                com.novelreader.ui.navigation.NavCache.putChapters(item, persisted)
+                onReady(persisted, resolveTarget(item, persisted))
+                return@launch
+            }
             val chapters = runCatching { contentRepository.chapterList(item) }
                 .getOrDefault(emptyList())
             if (chapters.isEmpty()) {
@@ -533,5 +573,69 @@ class BookShelfViewModel(
                 _lastChapterMap.value = _lastChapterMap.value + lastMap
             }
         }
+    }
+
+    /**
+     * 检查书架里的网络书籍有没有更新（v1.9.7.9，书架刷新按钮）。
+     *
+     * 与 [enrichChapterInfo] 的关键区别：这里**强制问源**（`forceRefresh = true`）。
+     * 目录缓存现在是「陈旧也先用」，不强制就永远读到旧目录，按钮等于没按。
+     * 3 路并发，与书架预热同口径，避免一次把几十个源打爆。
+     */
+    fun refreshFromSources() {
+        if (_refreshing.value) return
+        val targets = _books.value.filter { item ->
+            item.type != com.novelreader.domain.model.SourceType.VIDEO &&
+                !item.sourceId.startsWith(com.novelreader.core.local.LocalBookStore.SOURCE_PREFIX) &&
+                !item.sourceId.startsWith(com.novelreader.core.local.LocalComicStore.SOURCE_PREFIX)
+        }
+        if (targets.isEmpty()) {
+            _importMessage.value = "书架里没有网络书籍"
+            return
+        }
+        viewModelScope.launch {
+            _refreshing.value = true
+            var failed = 0
+            var changed = 0
+            val counts = HashMap<String, Int>()
+            val lasts = HashMap<String, String>()
+            val gate = kotlinx.coroutines.sync.Semaphore(SHELF_REFRESH_CONCURRENCY)
+            coroutineScope {
+                targets.forEach { item ->
+                    launch {
+                        gate.withPermit {
+                            val chapters = runCatching {
+                                contentRepository.chapterList(item, forceRefresh = true)
+                            }.getOrDefault(emptyList())
+                            if (chapters.isEmpty()) {
+                                failed++
+                                return@withPermit
+                            }
+                            val key = itemKey(item)
+                            val before = _chapterCountMap.value[key]
+                            counts[key] = chapters.size
+                            lasts[key] = chapters.lastOrNull()?.title.orEmpty()
+                            if (before != null && chapters.size > before) changed++
+                            // 顺手换掉导航内存缓存，点进去看到的就是刚拉到的新目录
+                            com.novelreader.ui.navigation.NavCache.putChapters(item, chapters)
+                        }
+                    }
+                }
+            }
+            if (counts.isNotEmpty()) _chapterCountMap.value = _chapterCountMap.value + counts
+            if (lasts.isNotEmpty()) _lastChapterMap.value = _lastChapterMap.value + lasts
+            refreshProgress()
+            _refreshing.value = false
+            _importMessage.value = buildString {
+                append("已检查 ${targets.size} 本网络书")
+                append(if (changed > 0) "：$changed 本有新章节" else "：暂无更新")
+                if (failed > 0) append("（$failed 本没取到目录）")
+            }
+        }
+    }
+
+    private companion object {
+        /** 书架刷新的并发上限：与预热一致，3 路既不慢也不打爆站点 */
+        const val SHELF_REFRESH_CONCURRENCY = 3
     }
 }

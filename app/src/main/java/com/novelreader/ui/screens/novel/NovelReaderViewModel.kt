@@ -898,6 +898,8 @@ class NovelReaderViewModel(
     private fun loadChapter(chapter: ChapterItem, forceRefresh: Boolean = false) {
         chapterLoadJob?.cancel()
         chapterLoadJob = null
+        // 切章即结算一次停留时长：长时间连续阅读不会因为「没退出页面」一直不落库
+        flushReadTime()
         currentChapter = chapter
         _chapterTitle.value = cleanChapterTitle(chapter.title)
         _currentChapterIndex.value = chapter.index
@@ -1265,7 +1267,14 @@ class NovelReaderViewModel(
         val now = System.currentTimeMillis()
         val delta = (now - sessionStartMs) / 1000L
         sessionStartMs = now
-        if (delta > 0) viewModelScope.launch { preferences.addNovelReadSeconds(delta) }
+        if (delta <= 0) return
+        // 全局累计（阅读菜单底部「累计阅读时长」，跟着账号走 DataStore）
+        viewModelScope.launch { preferences.addNovelReadSeconds(delta) }
+        // v1.9.7.9：**按书**累计，写入进度表的 readSeconds，书架据此显示「已读 x」
+        val item = currentItem
+        if (item != null) {
+            viewModelScope.launch { progressRepository.addReadingSeconds(item.sourceId, item.id, delta) }
+        }
     }
 
     // ===== 书签 =====

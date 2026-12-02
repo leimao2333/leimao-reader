@@ -1015,6 +1015,10 @@ class SettingsViewModel(
     private val _comicShelfPrompt = MutableStateFlow(true)
     val comicShelfPrompt: StateFlow<Boolean> = _comicShelfPrompt.asStateFlow()
 
+    /** 书架「已阅读时长」显示开关（v1.9.7.9，默认开启） */
+    private val _bookshelfShowReadTime = MutableStateFlow(true)
+    val bookshelfShowReadTime: StateFlow<Boolean> = _bookshelfShowReadTime.asStateFlow()
+
     /** 搜索结果长按加入书架开关（v1.8.3.0 待办 #14，默认开启） */
     private val _searchLongPressShelf = MutableStateFlow(true)
     val searchLongPressShelf: StateFlow<Boolean> = _searchLongPressShelf.asStateFlow()
@@ -1441,6 +1445,9 @@ class SettingsViewModel(
             preferencesManager.comicShelfPromptFlow.collect { _comicShelfPrompt.value = it }
         }
         viewModelScope.launch {
+            preferencesManager.bookshelfShowReadTimeFlow.collect { _bookshelfShowReadTime.value = it }
+        }
+        viewModelScope.launch {
             preferencesManager.searchLongPressShelfFlow.collect { _searchLongPressShelf.value = it }
         }
         viewModelScope.launch {
@@ -1658,6 +1665,11 @@ class SettingsViewModel(
     /** 漫画「未加入书架」提示开关（v1.8.3.0） */
     fun setComicShelfPrompt(value: Boolean) {
         viewModelScope.launch { preferencesManager.setComicShelfPrompt(value) }
+    }
+
+    /** 书架「已阅读时长」显示开关（v1.9.7.9） */
+    fun setBookshelfShowReadTime(value: Boolean) {
+        viewModelScope.launch { preferencesManager.setBookshelfShowReadTime(value) }
     }
 
     /** 搜索结果长按加入书架开关（v1.8.3.0 待办 #14） */

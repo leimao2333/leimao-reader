@@ -178,6 +178,14 @@ class HomeViewModel(
     private val _chapterCountMap = MutableStateFlow<Map<String, Int>>(emptyMap())
     val chapterCountMap: StateFlow<Map<String, Int>> = _chapterCountMap.asStateFlow()
 
+    /** 书架是否显示「已读 x 小时 y 分」（v1.9.7.9，设置项，默认开） */
+    val showReadTime: StateFlow<Boolean> = preferencesManager?.bookshelfShowReadTimeFlow
+        .let { flow ->
+            val state = MutableStateFlow(true)
+            if (flow != null) viewModelScope.launch { flow.collect { state.value = it } }
+            state
+        }
+
     /** 当前展示的类型（tab 切换），null = 全部 */
     private var currentType: SourceType? = null
 
@@ -317,8 +325,23 @@ class HomeViewModel(
         item: MediaItem,
         onReady: (chapters: List<ChapterItem>, target: ChapterItem?) -> Unit,
     ) {
+        // v1.9.7.9：秒开路径 —— 书架预热过的目录在内存里就直接回调，点击当帧导航
+        val warm = com.novelreader.ui.navigation.NavCache.getChapters(item)
+        if (warm.isNotEmpty()) {
+            onReady(warm, targetIn(warm, _progressMap.value[itemKey(item)]))
+            return
+        }
         viewModelScope.launch {
             val progress = progressRepository.getProgress(item.sourceId, item.id)
+            // 再退一步吃**持久**目录缓存（本地库读，毫秒级）：冷启动第一下点书
+            // 不该为了目录再等一次网络，正文让阅读页自己按需加载。
+            val persisted = runCatching { contentRepository.cachedChapterList(item) }
+                .getOrDefault(emptyList())
+            if (persisted.isNotEmpty()) {
+                com.novelreader.ui.navigation.NavCache.putChapters(item, persisted)
+                onReady(persisted, targetIn(persisted, progress))
+                return@launch
+            }
             val chapters = runCatching { contentRepository.chapterList(item) }
                 .getOrDefault(emptyList())
 
@@ -327,13 +350,20 @@ class HomeViewModel(
                 return@launch
             }
 
-            val target = progress?.let { p ->
-                chapters.firstOrNull { it.url == p.chapterUrl }
-                    ?: chapters.firstOrNull { it.index == p.chapterIndex }
-            } ?: chapters.first()
-
-            onReady(chapters, target)
+            onReady(chapters, targetIn(chapters, progress))
         }
+    }
+
+    /** 在目录里定位上次读到的章节；找不到退回第一章（v1.9.7.9 抽出，秒开路径也要用） */
+    private fun targetIn(
+        chapters: List<ChapterItem>,
+        progress: com.novelreader.domain.repository.ReadingProgress?,
+    ): ChapterItem? {
+        if (chapters.isEmpty()) return null
+        return progress?.let { p ->
+            chapters.firstOrNull { it.url == p.chapterUrl }
+                ?: chapters.firstOrNull { it.index == p.chapterIndex }
+        } ?: chapters.first()
     }
 
     /**
@@ -352,6 +382,66 @@ class HomeViewModel(
                 if (!last.isNullOrBlank()) {
                     _lastChapterMap.value = _lastChapterMap.value + (key to last)
                 }
+            }
+        }
+    }
+
+    /** 是否正在「检查源更新」（书架刷新按钮转圈用，v1.9.7.9） */
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
+    /**
+     * 检查书架里的网络书籍有没有更新（v1.9.7.9，书架刷新按钮）。
+     *
+     * 强制问源（`forceRefresh = true`）：目录缓存默认「陈旧也先用」，不强制刷新不出新章节。
+     */
+    fun refreshFromSources() {
+        if (_refreshing.value) return
+        val targets = _books.value.filter { item ->
+            item.type != SourceType.VIDEO &&
+                !item.sourceId.startsWith(com.novelreader.core.local.LocalBookStore.SOURCE_PREFIX) &&
+                !item.sourceId.startsWith(com.novelreader.core.local.LocalComicStore.SOURCE_PREFIX)
+        }
+        if (targets.isEmpty()) {
+            _importMessage.value = "书架里没有网络书籍"
+            return
+        }
+        viewModelScope.launch {
+            _refreshing.value = true
+            var failed = 0
+            var changed = 0
+            val counts = HashMap<String, Int>()
+            val lasts = HashMap<String, String>()
+            val gate = Semaphore(3)
+            coroutineScope {
+                targets.forEach { item ->
+                    launch {
+                        gate.withPermit {
+                            val chapters = runCatching {
+                                contentRepository.chapterList(item, forceRefresh = true)
+                            }.getOrDefault(emptyList())
+                            if (chapters.isEmpty()) {
+                                failed++
+                                return@withPermit
+                            }
+                            val key = itemKey(item)
+                            val before = _chapterCountMap.value[key]
+                            counts[key] = chapters.size
+                            lasts[key] = chapters.lastOrNull()?.title.orEmpty()
+                            if (before != null && chapters.size > before) changed++
+                            com.novelreader.ui.navigation.NavCache.putChapters(item, chapters)
+                        }
+                    }
+                }
+            }
+            if (counts.isNotEmpty()) _chapterCountMap.value = _chapterCountMap.value + counts
+            if (lasts.isNotEmpty()) _lastChapterMap.value = _lastChapterMap.value + lasts
+            refreshProgress()
+            _refreshing.value = false
+            _importMessage.value = buildString {
+                append("已检查 ${targets.size} 本网络书")
+                append(if (changed > 0) "：$changed 本有新章节" else "：暂无更新")
+                if (failed > 0) append("（$failed 本没取到目录）")
             }
         }
     }

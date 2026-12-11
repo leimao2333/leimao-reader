@@ -2,6 +2,7 @@ package com.novelreader.source.legado
 
 import com.novelreader.core.network.HttpClient
 import com.novelreader.core.network.RequestBudget
+import com.novelreader.core.util.MediaFallbackRules
 import com.novelreader.domain.model.ChapterItem
 import com.novelreader.domain.model.ContentResult
 import com.novelreader.domain.model.MediaItem
@@ -1693,6 +1694,29 @@ class LegadoSourceAdapter(
     }
 
     /**
+     * 漫画图片的通用兜底（v1.9.8.4）：规则没写 / 站点改了键名时，仍从响应里找出图片。
+     *
+     * 与小说正文的 [fallbackJsonText] / [fallbackHtmlText] 对称：
+     * - JSON 按常见键（images/image/img/pics/list/data/result/content…）递归找地址，
+     *   兼容字符串数组、对象里的 url/src 字段、以及再包一层的双重编码 JSON；
+     * - HTML 先扫常见漫画容器，再扫整页 `<img>`，属性按 src → data-src →
+     *   data-original → data-echo → data-url 回退（同 venera 的字段容错口径）；
+     * - 图标 / 占位图 / data URI 一律丢掉，保持顺序去重。
+     */
+    internal fun fallbackComicImages(content: String, pageUrl: String): List<String> =
+        MediaFallbackRules.collectComicImages(content, pageUrl)
+
+    /**
+     * 视频地址的通用兜底（v1.9.8.4）：规则失效时从响应里找直链。
+     *
+     * 参考 Moon_TV 的口径：多键查找 → `$${'$'}$` / `#` / `$` 多线路拆分 →
+     * `<video>/<source src>` 属性 → m3u8/mp4 正则（先 m3u8 后 mp4）→ JS 变量。
+     * 结果优先返回真正的 m3u8/mp4，避免把封面图或统计 URL 当播放地址。
+     */
+    internal fun fallbackVideoUrl(content: String): String =
+        MediaFallbackRules.collectVideoUrl(content, baseUrl)
+
+    /**
      * 应用书源级 replaceRegex 净化规则（legado 语义）：
      * - `##正则` → 删除匹配
      * - `##正则##替换` → 替换（支持 $1 分组）
@@ -1833,7 +1857,8 @@ class LegadoSourceAdapter(
     internal fun extractComicImages(content: String, rule: Map<String, String>, pageUrl: String): ContentResult {
         val contentRule = rule["content"] ?: rule["images"] ?: ""
         val baseHeaders = imageHeaders(pageUrl)
-        if (contentRule.isBlank()) return ContentResult.comic(emptyList(), baseHeaders)
+        // v1.9.8.4：规则没写也别直接空手而归，按通用口径扫一遍响应（与小说正文一致）
+        if (contentRule.isBlank()) return ContentResult.comic(fallbackComicImages(content, pageUrl), baseHeaders)
 
         // 单张图片地址可能带「按图请求头」后缀：`url,{"headers":{...}}`（legado 约定）
         val perImageHeaders = LinkedHashMap<String, String>()
@@ -1846,7 +1871,7 @@ class LegadoSourceAdapter(
                 val rendered = renderJsonRule(contentRule, root)
                 val urls = parseImageList(rendered, pageUrl, perImageHeaders)
                 ContentResult.comic(urls, baseHeaders + perImageHeaders)
-            }.getOrDefault(ContentResult.comic(emptyList(), baseHeaders))
+            }.getOrDefault(ContentResult.comic(fallbackComicImages(content, pageUrl), baseHeaders))
         }
 
         // 尾部 @js:/<js> 规则：走兼容 legado 的求值（额外提供 src 与 java.*，并可读取 headers 变量）
@@ -1918,7 +1943,9 @@ class LegadoSourceAdapter(
         // 部分站点的漫画页是「每页按 N 段纵向打乱」后下发的，页面里只给出推导段数的元数据
         // （`var scramble_id` / `var aid`），段数本身要按 aid + 页序号现算。
         // 见 [com.novelreader.core.image.HashBandScramble]。
-        val (pageImages, scripts) = bandScramble(content, images)
+        // 规则取不到图（站点改键名 / 选择器失效）时走通用兜底，与小说正文同口径
+        val allImages = images.ifEmpty { fallbackComicImages(content, pageUrl) }
+        val (pageImages, scripts) = bandScramble(content, allImages)
         return ContentResult.comic(pageImages.distinct(), baseHeaders + jsHeaders + perImageHeaders, scripts)
     }
 
@@ -2124,7 +2151,19 @@ class LegadoSourceAdapter(
             else -> LegadoRuleEngine.extractString(content, contentRule, baseUrl)
         }
         val abs = LegadoRuleEngine.toAbsoluteUrl(baseUrl, videoUrl) ?: videoUrl ?: ""
-        return ContentResult.video(abs, headers)
+        // 规则可能直接返回整段苹果 CMS 播放列表（`线路$$$第1集$url#第2集$url`），
+        // 不能把它当播放地址；先拆出真正 URL，再走通用兜底。
+        val looksLikePlaylist = abs.contains('$') || abs.contains('#') ||
+            abs.startsWith("{") || abs.startsWith("[")
+        // v1.9.8.4：规则取不到时扫 m3u8/mp4 直链（参照 Moon_TV 的多模式兜底）
+        val finalUrl = when {
+            abs.isBlank() -> fallbackVideoUrl(content)
+            looksLikePlaylist -> fallbackVideoUrl(abs).ifBlank { fallbackVideoUrl(content) }
+            else -> abs
+        }
+        // v1.9.8.4：视频以前完全没有付费墙判定，回绝页只剩一句提示时说清楚原因
+        return if (finalUrl.isBlank()) restrictIfPaywall(ContentResult.video(""), content)
+        else ContentResult.video(finalUrl, headers)
     }
 
     // ===== 有效性自检 =====

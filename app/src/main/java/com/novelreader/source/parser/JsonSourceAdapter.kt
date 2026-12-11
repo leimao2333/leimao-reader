@@ -8,6 +8,7 @@ import com.google.gson.JsonParser
 import com.google.gson.JsonSyntaxException
 import com.novelreader.core.network.HttpClient
 import com.novelreader.core.util.CoverUrl
+import com.novelreader.core.util.MediaFallbackRules
 import com.novelreader.core.util.TextDecoding
 import com.novelreader.core.util.UrlJoin
 import com.novelreader.domain.model.ChapterItem
@@ -172,9 +173,20 @@ class JsonSourceAdapter(
                 if (images.isEmpty()) Log.w(TAG, "源 ${info.id} 图片列表为空：$url")
                 ContentResult.comic(images)
             }
-            // 视频：提取播放地址
+            // 视频：提取播放地址（v1.9.8.4：`||` 多路径 + 整页直链兜底，参照 Moon_TV）
             rule.videoUrl != null -> {
-                val videoUrl = runCatching { extractSingle(body, rule.videoUrl) }.getOrNull().orEmpty()
+                val candidates = LegadoRuleBridge.splitFallback(rule.videoUrl)
+                var videoUrl = candidates.asSequence()
+                    .mapNotNull { expr -> runCatching { extractSingle(body, expr) }.getOrNull() }
+                    .firstOrNull { !it.isNullOrBlank() }
+                    .orEmpty()
+                // 规则可能直接返回整段苹果 CMS 播放列表，不能把 `线路$$$第1集$url#...` 当播放地址
+                if (videoUrl.isBlank() || videoUrl.contains('$') ||
+                    videoUrl.startsWith("{") || videoUrl.startsWith("[")
+                ) {
+                    videoUrl = fallbackVideoAddress(videoUrl.ifBlank { body })
+                        .ifBlank { fallbackVideoAddress(body) }
+                }
                 val absUrl = absoluteUrl(videoUrl) ?: videoUrl
                 if (absUrl.isBlank()) Log.w(TAG, "源 ${info.id} 播放地址为空：$url")
                 ContentResult.video(absUrl, rule.headers)
@@ -295,8 +307,16 @@ class JsonSourceAdapter(
         return jsonValueOf(content, expr) ?: htmlValue
     }
 
-    /** 漫画图片列表 */
+    /** 漫画图片列表（v1.9.8.4：`||` 多路径，前一个取不到就试下一个） */
     private fun extractImageList(content: String, imagesExpr: String): List<String> {
+        for (expr in LegadoRuleBridge.splitFallback(imagesExpr)) {
+            val images = extractImageListOnce(content, expr)
+            if (images.isNotEmpty()) return images
+        }
+        return fallbackImageUrls(content)
+    }
+
+    private fun extractImageListOnce(content: String, imagesExpr: String): List<String> {
         if (isJsonExpr(imagesExpr)) {
             val root = parseJson(content) ?: return emptyList()
             return runCatching { resolveJson(root, tokenize(stripJsonPrefix(imagesExpr))) }
@@ -320,15 +340,38 @@ class JsonSourceAdapter(
             listOfNotNull(elements.getOrNull(actual))
         }
         return picked.mapNotNull { element ->
-            val attr = expression.attr.lowercase()
-            val src = when (attr) {
-                "src" -> element.attr("src")
-                "data-src", "data-original" -> element.attr(attr).ifEmpty { element.attr("src") }
-                else -> element.attr(expression.attr)
+            val preferred = element.attr(expression.attr)
+            // 规则写的是 src、但站点把真实地址放在 data-original / data-src / srcset 时，
+            // 不能把占位图当正文图：按统一优先级回退一次。
+            val src = if (preferred.isBlank() ||
+                MediaFallbackRules.isJunk(preferred) ||
+                (preferred.startsWith("data:", ignoreCase = true) &&
+                    !MediaFallbackRules.isUsableDataImage(preferred))
+            ) {
+                MediaFallbackRules.imageFromImg(element).orEmpty()
+            } else {
+                preferred
             }
             absoluteUrl(src)
         }
     }
+
+    /**
+     * 漫画图片的通用兜底（v1.9.8.4）：规则路径全落空时按常见键取值，再扫整页 `<img>`。
+     * 与小说正文一样，站点改键名后不该直接得到一页空白。
+     *
+     * 与 Legado 侧的 `fallbackComicImages` 保持同一口径：JSON 常见键递归、
+     * 双重编码 JSON、HTML 容器优先、图片属性回退、图标/占位图过滤。
+     */
+    internal fun fallbackImageUrls(content: String): List<String> =
+        MediaFallbackRules.collectComicImages(content, ruleSet.baseUrl)
+
+    /**
+     * 视频地址通用兜底（v1.9.8.4）：多键 JSON + `<video>/<source src>` + m3u8/mp4 正则。
+     * 苹果 CMS 的 `vod_play_url` 按 Moon_TV 口径选**集数最多**的线路，再取第一集。
+     */
+    internal fun fallbackVideoAddress(content: String): String =
+        MediaFallbackRules.collectVideoUrl(content, ruleSet.baseUrl)
 
     /** JSON 列表：路径命中的节点（数组会被摊平一层）逐项按 fields 取值 */
     private fun extractJsonList(

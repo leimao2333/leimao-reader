@@ -5,6 +5,7 @@ package com.novelreader.ui.screens.tag
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,6 +65,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -82,6 +84,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -137,6 +140,14 @@ fun TagSearchScreen(
     onItemClick: (MediaItem) -> Unit,
     onBack: () -> Unit,
 ) {
+    // v1.9.8.1：后台召回 / 自动翻页统一在离开页面时停掉。以前是在卡片点击里
+    // 同步 abandonBackgroundWork()，取消 job 会改 loading 等 StateFlow、触发
+    // LazyGrid 重组，当前点击的抬起事件被吞 —— 表现就是「拖过滚动条后点视频
+    // 没反应，退出一次再点才能进详情」。
+    DisposableEffect(Unit) {
+        onDispose { viewModel.abandonBackgroundWork() }
+    }
+
     // v1.9.2.2：推荐行带收录数，组别条目（「全彩组」）也算在里面
     val hotEntries by viewModel.hotEntries.collectAsState()
     val allTags by viewModel.allTags.collectAsState() // v1.6.2.0：用于总数显示
@@ -1105,11 +1116,11 @@ fun TagSearchScreen(
                 // v1.9.0.3：nestedScroll 必须挂在这里。v1.8.9.8 从 LazyVerticalGrid 上删掉
                 // 之后说「只挂外层 Box」，但外层压根没挂过 —— 结果两边都没有，
                 // onPostScroll 从来没被调用，上滑自然永远不响应。
-                // v1.9.7.3：滚动条**单独占一条窄栏**，不再叠在宫格上。
-                // 叠放时 52dp 触控带会压住最右一列，右列点击于是在滚动条 / 卡片之间
-                // 抢事件，实测左列能进详情、右列没反应；改成 Row 分区后两者互不重叠。
-                Row(Modifier.fillMaxSize().nestedScroll(swipeContinue)) {
-                    Box(Modifier.weight(1f)) {
+                // v1.9.8.5：滚动条改回贴屏幕右缘，并**覆盖**在宫格上，不再单独占 24dp 窄栏。
+                // 窄栏会把内容整体往左推，留下一条空白；覆盖后宫格右内边距只需 8dp。
+                // 触摸冲突由 VerticalScrollbar 内部处理：只有最外侧 12dp 或拇指接管事件，
+                // 拇指附近再做系统手势排除，避免贴边拖动被返回手势截走。
+                Box(Modifier.fillMaxSize().nestedScroll(swipeContinue)) {
                     // v1.9.0.1：关掉 overscroll。Android 12+ 的拉伸效果会把「列表已经到底、
                     // 用户还在往上推」的那段位移吃掉，nestedScroll 的 available 恒为 0，
                     // 上滑检测自然永远攒不满阈值。
@@ -1122,7 +1133,8 @@ fun TagSearchScreen(
                         // onPostScroll，位移被重复累加，阈值形同虚设
                         modifier = Modifier.fillMaxSize(),
                         state = gridState,
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
+                        // 滚动条覆盖在右缘，8dp 是卡片与拇指之间的视觉间距。
+                        contentPadding = PaddingValues(start = 12.dp, end = 8.dp, bottom = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -1130,12 +1142,9 @@ fun TagSearchScreen(
                             TagPosterCard(
                                 item = item,
                                 indexed = "${item.sourceId}|${item.id}" in indexedKeys,
-                                // 进详情前先放掉后台召回：它占着全应用共用的 JS 线程，
-                                // 详情页的 info 会被排到 30 秒超时（v1.8.9.2）
-                                onClick = {
-                                    viewModel.abandonBackgroundWork()
-                                    onItemClick(item)
-                                },
+                                // 后台召回到 onDispose 统一停（v1.9.8.1）：
+                                // 在这里同步取消会触发列表重组，把本次点击吞掉。
+                                onClick = { onItemClick(item) },
                             )
                         }
                         // 页脚**始终**渲染（v1.8.7.8）：到底也得让用户看见为什么停了
@@ -1154,14 +1163,13 @@ fun TagSearchScreen(
                         }
                     }
                     }
-                    }
-                    // 侧边滚动条占用独立窄栏（v1.9.7.4）：从 20dp 收到 12dp，
-                    // 滑块几乎贴着屏幕右缘，同时仍不与卡片重叠
                     com.novelreader.ui.components.VerticalScrollbar(
                         gridState = gridState,
-                        modifier = Modifier.padding(vertical = 4.dp),
-                        touchWidth = 8.dp,
-                        pressedTouchWidth = 12.dp,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(top = 4.dp, bottom = 4.dp),
+                        touchWidth = 20.dp,
+                        pressedTouchWidth = 24.dp,
                     )
                 }
             }
@@ -1192,19 +1200,15 @@ fun TagSearchScreen(
                             if (hasMore && total > 0 && last >= total - 3) viewModel.loadMore()
                         }
                 }
-                // 列表态同样给滚动条留独立窄栏（v1.9.7.3）
-                Row(Modifier.fillMaxSize().nestedScroll(swipeContinue)) {
-                    Box(Modifier.weight(1f)) {
+                // 列表态同样是覆盖式贴边滚动条：不再给窄栏预留宽度。
+                Box(Modifier.fillMaxSize().nestedScroll(swipeContinue)) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         state = listState,
-                        contentPadding = PaddingValues(vertical = 8.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp, end = 8.dp),
                     ) {
                         items(displayResults, key = { "${it.sourceId}:${it.id}" }) { item ->
-                            val open = {
-                                viewModel.abandonBackgroundWork()
-                                onItemClick(item)
-                            }
+                            val open = { onItemClick(item) }
                             MediaItemCard(
                                 item = item,
                                 onClick = open,
@@ -1223,12 +1227,13 @@ fun TagSearchScreen(
                             )
                         }
                     }
-                    }
                     com.novelreader.ui.components.VerticalScrollbar(
                         listState = listState,
-                        modifier = Modifier.padding(vertical = 4.dp),
-                        touchWidth = 8.dp,
-                        pressedTouchWidth = 12.dp,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(top = 4.dp, bottom = 4.dp),
+                        touchWidth = 20.dp,
+                        pressedTouchWidth = 24.dp,
                     )
                 }
             }
@@ -1783,23 +1788,23 @@ private fun TagPosterCard(
                 modifier = Modifier.fillMaxSize(),
                 fallback = { CoverPlaceholderLetter(Modifier.fillMaxSize(), item.title) },
             )
-            // 待办 #47：本地索引已收录的标一个角标 —— 用户一眼能看出哪些是「搜过、存过」的
+            // 待办 #47：本地索引已收录的标一个角标。v1.9.8.1 改成右上角小三角，
+            // 原来「已收录」文字条压在封面右上，把海报主体挡住了一块。
             if (indexed) {
-                Box(
+                val markerColor = MaterialTheme.colorScheme.primary
+                Canvas(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(5.dp)
-                        .background(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
-                            RoundedCornerShape(4.dp),
-                        )
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                        .size(14.dp),
                 ) {
-                    Text(
-                        "已收录",
-                        fontSize = 9.sp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        maxLines = 1,
+                    drawPath(
+                        path = Path().apply {
+                            moveTo(size.width, 0f)
+                            lineTo(size.width, size.height)
+                            lineTo(0f, 0f)
+                            close()
+                        },
+                        color = markerColor,
                     )
                 }
             }

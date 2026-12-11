@@ -68,7 +68,7 @@ class TagRepositoryComicGenresTest {
         ): Flow<SearchState> = flowOf(SearchState())
 
         override suspend fun detail(item: MediaItem): MediaItem = item
-        override suspend fun chapterList(item: MediaItem): List<ChapterItem> = emptyList()
+        override suspend fun chapterList(item: MediaItem, forceRefresh: Boolean): List<ChapterItem> = emptyList()
         override suspend fun content(chapter: ChapterItem): ContentResult = ContentResult()
         override suspend fun explore(sourceId: String, url: String, page: Int): List<MediaItem> =
             emptyList()

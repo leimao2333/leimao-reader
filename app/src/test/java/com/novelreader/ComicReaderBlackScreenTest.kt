@@ -115,7 +115,7 @@ private class FakeContentRepository(private val result: ContentResult) : Content
     ): Flow<SearchState> = emptyFlow()
 
     override suspend fun detail(item: MediaItem): MediaItem = item
-    override suspend fun chapterList(item: MediaItem): List<ChapterItem> = emptyList()
+    override suspend fun chapterList(item: MediaItem, forceRefresh: Boolean): List<ChapterItem> = emptyList()
     override suspend fun content(chapter: ChapterItem): ContentResult = result
 
     override suspend fun exploreSources(

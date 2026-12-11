@@ -266,7 +266,7 @@ private class RecordingContentRepository : ContentRepository {
     }
 
     override suspend fun detail(item: MediaItem): MediaItem = item
-    override suspend fun chapterList(item: MediaItem): List<ChapterItem> =
+    override suspend fun chapterList(item: MediaItem, forceRefresh: Boolean): List<ChapterItem> =
         listOf(ChapterItem(id = "c", title = "目录", url = "c"))
     override suspend fun content(chapter: ChapterItem): ContentResult = ContentResult()
     override suspend fun exploreSources(

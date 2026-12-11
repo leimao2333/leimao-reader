@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -47,7 +48,8 @@ import org.junit.rules.TemporaryFolder
 @OptIn(ExperimentalCoroutinesApi::class)
 class VideoHomeCacheTest {
 
-    private val dispatcher = UnconfinedTestDispatcher()
+    private val scheduler = TestCoroutineScheduler()
+    private val dispatcher = UnconfinedTestDispatcher(scheduler)
 
     @get:Rule
     val tmp = TemporaryFolder()
@@ -88,7 +90,7 @@ class VideoHomeCacheTest {
     // ===== 首页分区缓存 =====
 
     @Test
-    fun `首页加载成功后落盘 - 冷启动新 ViewModel 恢复且零请求`() = runTest {
+    fun `首页加载成功后落盘 - 冷启动新 ViewModel 恢复且零请求`() = runTest(dispatcher) {
         val dir = tmp.newFolder()
         val sources = listOf(videoSource("src"), videoSource("src2"))
         val content = cacheTestContent()
@@ -115,7 +117,7 @@ class VideoHomeCacheTest {
     }
 
     @Test
-    fun `启用源集合变化后缓存作废 - 重新加载`() = runTest {
+    fun `启用源集合变化后缓存作废 - 重新加载`() = runTest(dispatcher) {
         val dir = tmp.newFolder()
         val sources = listOf(videoSource("src"), videoSource("src2"))
         val content = cacheTestContent()
@@ -137,7 +139,7 @@ class VideoHomeCacheTest {
     }
 
     @Test
-    fun `缓存损坏时正常加载`() = runTest {
+    fun `缓存损坏时正常加载`() = runTest(dispatcher) {
         val dir = tmp.newFolder()
         VideoHomeCache(dir).save("home", "{broken json!!")
         val content = cacheTestContent()
@@ -150,7 +152,7 @@ class VideoHomeCacheTest {
     // ===== 频道（电影）缓存 =====
 
     @Test
-    fun `频道加载成功后落盘 - 冷启动新 ViewModel 恢复且零请求`() = runTest {
+    fun `频道加载成功后落盘 - 冷启动新 ViewModel 恢复且零请求`() = runTest(dispatcher) {
         val dir = tmp.newFolder()
         val sources = listOf(videoSource("src"), videoSource("src2"))
 
@@ -176,7 +178,7 @@ class VideoHomeCacheTest {
     }
 
     @Test
-    fun `频道翻页后缓存跟随更新`() = runTest {
+    fun `频道翻页后缓存跟随更新`() = runTest(dispatcher) {
         val dir = tmp.newFolder()
         val sources = listOf(videoSource("src"), videoSource("src2"))
         val content = cacheTestContent(paged = true)
@@ -242,6 +244,7 @@ class VideoHomeCacheTest {
         videoCache = VideoHomeCache(cacheDir),
         // 缓存读写要离开主线程；单测里用测试调度器，才能被 advanceUntilIdle() 控制
         cacheDispatcher = dispatcher,
+        computeDispatcher = dispatcher,
     )
 }
 
@@ -284,7 +287,7 @@ private class CacheTestContentRepository : ContentRepository {
     ): Flow<SearchState> = flowOf(SearchState())
 
     override suspend fun detail(item: MediaItem): MediaItem = item
-    override suspend fun chapterList(item: MediaItem): List<ChapterItem> = emptyList()
+    override suspend fun chapterList(item: MediaItem, forceRefresh: Boolean): List<ChapterItem> = emptyList()
     override suspend fun content(chapter: ChapterItem): ContentResult = ContentResult()
 
     override suspend fun exploreSources(

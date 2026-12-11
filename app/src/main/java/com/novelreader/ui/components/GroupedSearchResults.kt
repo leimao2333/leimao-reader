@@ -177,7 +177,25 @@ fun GroupedSearchResults(
         { item -> actionTarget = null; fn(item) }
     }
 
+    // v1.9.8.0：同一条目 600ms 内的重复点击只放行一次。上层 NavigationGuard 按
+    // 完整路由判重；这里按「源 + 条目 id」判重，连点积压 / 事件重放时也不会
+    // 把同一个视频详情页连开好几层。
+    val lastOpenedKey = remember { mutableStateOf("") }
+    val lastOpenedAt = remember { mutableStateOf(0L) }
+    val openItem: (MediaItem) -> Unit = { item ->
+        val key = "${item.sourceId}|${item.id}"
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (key != lastOpenedKey.value || now - lastOpenedAt.value >= 600L) {
+            lastOpenedKey.value = key
+            lastOpenedAt.value = now
+            onItemClick(item)
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
+        // v1.9.8.5：滚动条覆盖在内容右缘，视觉贴屏幕边；触摸冲突由 VerticalScrollbar
+        // 自己处理（只有外侧 12dp 或拇指接管，拇指附近做系统手势排除）。
+        Box(modifier = Modifier.fillMaxSize()) {
         if (grid) {
             GridResults(
                 groups = groups,
@@ -204,7 +222,7 @@ fun GroupedSearchResults(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 8.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp, end = 8.dp),
         ) {
         groups.forEachIndexed { groupIndex, group ->
             val head = group.first()
@@ -223,7 +241,7 @@ fun GroupedSearchResults(
                         group.forEach { member ->
                             MediaItemCard(
                                 item = member,
-                                onClick = { onItemClick(member) },
+                                onClick = { openItem(member) },
                                 onRead = onRead?.let { fn -> { fn(member) } },
                                 onToggleShelf = onToggleShelf?.let { fn -> { fn(member) } },
                                 inShelf = "${member.sourceId}|${member.id}" in shelfKeys,
@@ -268,7 +286,7 @@ fun GroupedSearchResults(
                         metaOf = metaOf,
                         onClick = {
                             if (hasMulti) expandedKeys = expandedKeys + groupKey
-                            else onItemClick(head)
+                            else openItem(head)
                         },
                         onLongClick = if (longPressEnabled) {
                             {
@@ -291,12 +309,30 @@ fun GroupedSearchResults(
         }
         }
 
-        VerticalScrollbar(
-            listState = listState,
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 2.dp),
-        )
+        }
+        }
+
+        // v1.9.8.0：宫格态必须绑 gridState —— 旧版两种形态都绑 listState，
+        // 宫格里滚动条永远停在顶部，拖了也不动。
+        // v1.9.8.5：覆盖式贴右缘；拇指附近由 VerticalScrollbar 做手势排除。
+        if (grid) {
+            VerticalScrollbar(
+                gridState = gridState,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(top = 4.dp, bottom = 4.dp),
+                touchWidth = 20.dp,
+                pressedTouchWidth = 24.dp,
+            )
+        } else {
+            VerticalScrollbar(
+                listState = listState,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(top = 4.dp, bottom = 4.dp),
+                touchWidth = 20.dp,
+                pressedTouchWidth = 24.dp,
+            )
         }
 
         // ===== 网格态换源面板（v1.8.6.0 待办 #26）=====
@@ -305,7 +341,7 @@ fun GroupedSearchResults(
             GridSourceSheet(
                 group = sheet,
                 shelfKeys = shelfKeys,
-                onItemClick = { member -> sheetGroup = null; onItemClick(member) },
+                onItemClick = { member -> sheetGroup = null; openItem(member) },
                 onRead = onRead?.let { fn -> { member -> sheetGroup = null; fn(member) } },
                 onToggleShelf = onToggleShelf,
                 onLongClick = if (longPressEnabled) {
@@ -333,7 +369,7 @@ fun GroupedSearchResults(
                 },
                 onToggleShelf = toggleShelfAndDismiss?.let { fn -> { fn(target) } },
                 onRead = onRead?.let { fn -> { actionTarget = null; fn(target) } },
-                onOpenDetail = { actionTarget = null; onItemClick(target) },
+                onOpenDetail = { actionTarget = null; openItem(target) },
                 onDismiss = { actionTarget = null },
             )
         }
@@ -504,7 +540,8 @@ private fun GridResults(
         columns = GridCells.Fixed(columns),
         state = state,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        // 滚动条覆盖在右缘，8dp 是卡片与拇指之间的视觉间距。
+        contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {

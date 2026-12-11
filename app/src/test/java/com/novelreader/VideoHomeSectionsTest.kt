@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -45,7 +46,8 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class VideoHomeSectionsTest {
 
-    private val dispatcher = UnconfinedTestDispatcher()
+    private val scheduler = TestCoroutineScheduler()
+    private val dispatcher = UnconfinedTestDispatcher(scheduler)
 
     @Before
     fun setUp() {
@@ -726,6 +728,7 @@ class VideoHomeSectionsTest {
         localBookStore = null,
         sourceRepository = VideoHomeFakeSourceRepository(sources),
         preferencesManager = null,
+        computeDispatcher = dispatcher,
     )
 
     private fun cat(id: String, name: String, parent: String = "") =
@@ -837,7 +840,7 @@ private class VideoHomeFakeContentRepository : ContentRepository {
     ): Flow<SearchState> = flowOf(SearchState())
 
     override suspend fun detail(item: MediaItem): MediaItem = item
-    override suspend fun chapterList(item: MediaItem): List<ChapterItem> = emptyList()
+    override suspend fun chapterList(item: MediaItem, forceRefresh: Boolean): List<ChapterItem> = emptyList()
     override suspend fun content(chapter: ChapterItem): ContentResult = ContentResult()
 
     override suspend fun exploreSources(

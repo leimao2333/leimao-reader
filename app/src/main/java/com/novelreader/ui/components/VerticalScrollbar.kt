@@ -1,5 +1,10 @@
 package com.novelreader.ui.components
 
+import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -12,7 +17,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -28,8 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
@@ -112,13 +118,36 @@ import kotlin.math.roundToInt
  *    结果按下瞬间节点重排，Compose 会取消正在进行的手势 —— 表现为「快速一甩完全不动，
  *    只有慢慢拖才生效」，正是用户抱怨的那种「按半天按不到」。现在触控带固定宽、
  *    只有拇指的绘制宽度做动画，手势节点不再重排。拇指本身仍是 7dp，视觉不吵。
- * 3. **不跟系统手势硬抢**：一度加过 `systemGestureExclusion()`，实测没用又添乱
- *    （系统对单边可排除的高度有上限，超出部分照样被裁），已移除；现在的做法是
- *    把可拖区域整体向内加宽，让手指落在手势带之外，这是能稳定按中的那条路。
+ * 3. **不跟系统手势硬抢**：v1.8.7.5 一度给整条滚动条加过 `systemGestureExclusion()`，
+ *    撞上系统「单边最多排除 200dp」的上限，实测没用又添乱，已移除；v1.9.8.5 改成
+ *    只排除拇指附近一小块（见下），既贴边又不抢系统返回手势。
  *
  * 按下与拖动合在同一个 `pointerInput` 里（`awaitEachGesture` + 自己跟事件流）：拆成两个
  * 实测会在边缘互相干扰，按下根本没反应。拖动的手势检测一旦被重组重启，正在进行的
  * 拖动会当场断掉，所以滚动比例、首项索引都用 `rememberUpdatedState` 读最新值。
+ *
+ * ## v1.9.8.0：命中区对齐滑块 + 按下就有马达震动
+ *
+ * 旧版拿「距右边缘 16dp」当命中条件，而滑块实际画在距右 `(touchWidth - thumbWidth)/2`
+ * 处（52dp 触控带下是 22.5~29.5dp）—— 两处根本不重叠。手指照着看得见的滑块按下去，
+ * 事件全漏给下层卡片：要么拖不动，要么「按了滚动条却点开了视频」。现在改成按滑块
+ * 的实际绘制范围算命中区，并给横向 / 纵向都留容错。
+ *
+ * 事件消费也收紧了：只有累计位移超过触摸阈值、确认是拖动之后才 `consume`；
+ * UP 事件一律不吞，下层卡片的 `clickable` 能正常收到抬起。纯点击 / 轻微抖动
+ * 不会再被当成拖动，也就不会「按过一次滚动条后视频点不开」。
+ *
+ * 震动改成按下命中即触发一次短震（`Vibrator` 真实马达，兼容 API 24），不再等产生
+ * 位移；无马达的设备回退到 Compose 的 haptic。
+ *
+ * ## v1.9.8.5：贴边 + 拇指局部手势排除
+ *
+ * 用户要求滚动条必须贴屏幕右缘。整条做 `systemGestureExclusion` 会撞上系统
+ * 「单边最多排除 200dp」的上限，所以只让拇指附近一块 24dp 宽、随拇指移动的区域
+ * 排除手势：按下拇指不再被系统返回手势截走，其他区域的返回手势不受影响。
+ *
+ * 滚动条同时改成覆盖在内容上，不再单独占窄栏；内容与拇指之间只留 8dp。
+ * 最右一列卡片的右边缘点击仍然放行 —— 只有最外侧 12dp 或拇指本身接管事件。
  */
 @Composable
 fun VerticalScrollbar(
@@ -220,7 +249,30 @@ private fun ScrollbarBox(
     if (totalItems <= 0 || visibleSizes.isEmpty()) return
 
     val density = LocalDensity.current
+    val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    // 真实马达反馈：Compose 的 performHapticFeedback 在部分机型上等于没震，
+    // 这里直接走系统 Vibrator；无马达的设备（模拟器等）再回退到 haptic。
+    val vibrator = remember(context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+    fun bump() {
+        if (vibrator?.hasVibrator() == true) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(14L, 70))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(14L)
+            }
+        } else {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
     var dragging by remember { mutableStateOf(false) }
     // 手指一落下就置位（不等触摸阈值），拇指随之变粗 —— 「按到了」这件事要立刻有反馈
     var pressed by remember { mutableStateOf(false) }
@@ -239,6 +291,9 @@ private fun ScrollbarBox(
 
     // 拖动位移先攒这里，由下面唯一一个协程串行取走；conflated 信号保证「一帧只唤醒一次」
     val pendingDelta = remember { AtomicReference(0f) }
+    // 轨道点击的目标索引也走同一个消费协程：AwaitPointerEventScope 是受限协程，
+    // 不能在手势里直接调用 onScrollToIndex 这个 suspend 函数。
+    val pendingJump = remember { AtomicReference<Int?>(null) }
     val scrollSignal = remember { Channel<Unit>(Channel.CONFLATED) }
     val currentOnScrollBy = rememberUpdatedState(onScrollBy)
     val currentOnScrollToIndex = rememberUpdatedState(onScrollToIndex)
@@ -276,6 +331,12 @@ private fun ScrollbarBox(
 
         LaunchedEffect(scrollSignal) {
             for (signal in scrollSignal) {
+                val jump = pendingJump.getAndSet(null)
+                if (jump != null) {
+                    runCatching { currentOnScrollToIndex.value(jump) }
+                        .onFailure { android.util.Log.w("Scrollbar", "轨道跳转失败", it) }
+                    continue
+                }
                 val pending = pendingDelta.getAndSet(0f)
                 if (pending == 0f) continue
                 if (abs(pending) >= latestJumpThreshold.value) {
@@ -330,6 +391,30 @@ private fun ScrollbarBox(
         val thumbTopState = rememberUpdatedState(thumbTop)
         val thumbHeightState = rememberUpdatedState(thumbPx)
 
+        // v1.9.8.5：滚动条贴屏幕右缘时，系统右缘返回手势会先截走触摸，
+        // 表现是「一拖就退回上一页」。整条滚动条做 systemGestureExclusion 会撞上
+        // 系统「单边最多排除 200dp」的上限；这里只跟拇指走一小块（24dp × 拇指高 + 48dp），
+        // 足以覆盖按下点，又不会把整条右边的手势都禁掉。
+        val exclusionPadPx = with(density) { 24.dp.toPx() }
+        val exclusionTop = (thumbTop - exclusionPadPx / 2f).coerceIn(0f, viewportPx)
+        val exclusionBottom = (thumbTop + thumbPx + exclusionPadPx / 2f)
+            .coerceIn(0f, viewportPx)
+        val exclusionHeight = (exclusionBottom - exclusionTop).coerceAtLeast(1f)
+
+        // 跟手区域只贴右缘：外侧 12dp 归滚动条，内侧留给卡片点击。
+        // 覆盖在内容上后，如果整条 24dp 都吃事件，最右一列卡片的右边缘会被误触。
+        val edgeTouchPx = with(density) { 12.dp.toPx() }
+
+        // 避开系统返回手势：区域跟着拇指移动，按下拇指时系统不会把这次触摸判成返回
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset { IntOffset(0, exclusionTop.roundToInt()) }
+                .width(fixedTouchWidth)
+                .height(with(density) { exclusionHeight.toDp() })
+                .systemGestureExclusion(),
+        )
+
         Box(
             modifier = Modifier
                 .fillMaxHeight()
@@ -340,22 +425,35 @@ private fun ScrollbarBox(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        // v1.9.7.3：命中范围**就是滑块本身**，不再留额外容错：
-                        // 横向取滑块绘制宽度（按住时 13dp）再留 3dp，纵向零容错。
-                        // 手指没落在看得见的滑块上就把事件原样交给下层卡片。
-                        val hitSlop = 0.dp.toPx()
-                        val gripFromRight = with(density) { 16.dp.toPx() }
-                        if (down.position.x < constraints.maxWidth - gripFromRight) {
+                        // v1.9.8.1：整条触控带都接。独立窄栏里它不与卡片重叠了，
+                        // 还按滑块绘制范围去裁，只会让「点在轨道上」变成完全没反应。
+                        if (down.position.x < 0f || down.position.x > constraints.maxWidth) {
                             return@awaitEachGesture
                         }
                         val top = thumbTopState.value
                         val bottom = top + thumbHeightState.value
-                        if (down.position.y < top - hitSlop || down.position.y > bottom + hitSlop) {
-                            return@awaitEachGesture
-                        }
+                        val verticalSlop = with(density) { 6.dp.toPx() }
+                        val onThumb = down.position.y >= top - verticalSlop &&
+                            down.position.y <= bottom + verticalSlop
+                        // v1.9.8.5：只有最外侧 12dp 或拇指本身接管；内侧直接放行，
+                        // 让下面卡片的 clickable 正常收到事件。
+                        val nearEdge = down.position.x >= constraints.maxWidth - edgeTouchPx
+                        if (!onThumb && !nearEdge) return@awaitEachGesture
                         pressed = true
-                        // 拖动过才震：单纯点一下不该有反馈，否则更像是「按到了滚动条」
+                        // 手指一落下就有马达反馈，不再等产生位移
+                        bump()
+                        if (!onThumb) {
+                            // 点在轨道而非滑块上：按落点比例直接跳，和同类型软件一致。
+                            // 以前这段根本没处理，用户点了就是「没反应」。
+                            val target = (down.position.y / viewportPx * latestTotalItems.value)
+                                .roundToInt()
+                                .coerceIn(0, (latestTotalItems.value - 1).coerceAtLeast(0))
+                            pendingJump.set(target)
+                            scrollSignal.trySend(Unit)
+                        }
                         var moved = false
+                        var accumulatedDy = 0f
+                        val touchSlop = with(density) { 3.dp.toPx() }
                         try {
                             // 不用 drag()，自己跟事件流（v1.8.7.6 真机定位）：
                             // drag() 只对 Move 事件吐位移、会忽略 UP——而快速一甩时
@@ -372,18 +470,21 @@ private fun ScrollbarBox(
                                 // 表现就是「滚动条把触摸吃掉了，但列表一格不动」。
                                 val dy = change.positionChange().y
                                 if (dy != 0f) {
-                                    // v1.9.7.0：**先判定拖动、再 consume**。
-                                    // 旧代码每个事件都无条件 consume（包括没有位移的 UP），
-                                    // 于是「落在拇指附近的点击」虽然没滚动，UP 却被吞掉，
-                                    // 下层卡片的 clickable 收不到抬起事件 → 点击作废。
-                                    // 这就是「右侧内容经常点不到」的第二个原因。
-                                    moved = true
-                                    dragging = true
-                                    change.consume()
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    // 只累加、不启协程：真正滚动由上面的消费协程合并执行
-                                    pendingDelta.updateAndGet { it + dy * ratioState.value }
-                                    scrollSignal.trySend(Unit)
+                                    accumulatedDy += dy
+                                    // v1.9.8.0：**先判定拖动、再 consume**。轻微抖动（<3dp）
+                                    // 当成点击，不吞任何事件；确认是拖动后才接管。
+                                    // 旧代码一有位移就 consume，连 UP 都吞，下层卡片的
+                                    // clickable 收不到抬起 → 「按过一次滚动条后视频点不开」。
+                                    if (abs(accumulatedDy) >= touchSlop) moved = true
+                                    if (moved) {
+                                        dragging = true
+                                        // UP 一律不 consume：快速一甩时最后一段位移可能
+                                        // 全压在 UP 上，位移照收，但抬起事件要还给卡片。
+                                        if (change.pressed) change.consume()
+                                        // 只累加、不启协程：真正滚动由上面的消费协程合并执行
+                                        pendingDelta.updateAndGet { it + dy * ratioState.value }
+                                        scrollSignal.trySend(Unit)
+                                    }
                                 }
                                 if (!change.pressed) break
                             }
@@ -398,9 +499,9 @@ private fun ScrollbarBox(
         ) {
             Box(
                 modifier = Modifier
-                    // 右端对齐 + 固定内边距：触控带变宽时拇指原地长粗，不会横向跳动
+                    // v1.9.8.5：视觉上贴屏幕右缘；拖动被系统返回手势截走的问题
+                    // 交给上面的「拇指附近手势排除区」处理，不再靠把滚动条往里挪。
                     .align(Alignment.TopEnd)
-                    .padding(end = (touchWidth - thumbWidth) / 2)
                     .offset { IntOffset(0, thumbTop.roundToInt()) }
                     .width(curThumbWidth)
                     .height(with(density) { thumbPx.toDp() })

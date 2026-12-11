@@ -16,6 +16,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 侧边滚动条按下时的马达反馈（v1.9.8.0） -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:name=".NovelReaderApp"

@@ -60,6 +60,13 @@ class HomeViewModel(
      * 测试传 TestDispatcher 即可保持确定性。
      */
     private val cacheDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * 首页分类归并 / 去重等纯 CPU 工作的调度器。
+     *
+     * 默认仍在 Default 线程执行，避免主线程被几十个源的分类归并拖到 ANR；
+     * 单测可注入 TestDispatcher，让 `advanceUntilIdle()` 能确定性地等完这些工作。
+     */
+    private val computeDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default,
     /** 书架条目清除器（v1.8.3.0 待办 #4：删书同时清章节缓存与阅读进度） */
     private val shelfPurger: com.novelreader.core.bookshelf.ShelfPurger? = null,
 ) : ViewModel() {
@@ -979,7 +986,7 @@ class HomeViewModel(
         // 合并几十个源的分类是纯 CPU 计算（每源几十个分类、逐个归一/归位），
         // 跑在主线程会与探测完成后的重组叠在一起，实测能把输入事件挤到 5 秒外
         // 触发 ANR（v1.9.6.3）。
-        val catPlan = withContext(Dispatchers.Default) {
+        val catPlan = withContext(computeDispatcher) {
             com.novelreader.core.util.VideoCategoryPlan.build(
                 sourceOrder = orderedAlive.map { it.id },
                 catsBySource = catsBySource,
@@ -1010,7 +1017,7 @@ class HomeViewModel(
                 }
                 // 一行最多能合进几十个源的几百条，标题归一化 + 逐条 copy 都是 CPU 活，
                 // 放到 Default 线程（v1.9.6.3 ANR 修复）
-                val dedup = withContext(Dispatchers.Default) {
+                val dedup = withContext(computeDispatcher) {
                     com.novelreader.core.util.VideoDedupe.byTitle(merged)
                         // v1.6.5.0：分区标题（分类名）写进 tags，详情页标签小栏用
                         //（「全部」兜底行不是真分类，跳过）
@@ -1100,7 +1107,7 @@ class HomeViewModel(
         // v1.6.7.0：分类身份改为「名字」，直接用 effectiveCategory（二级优先，其次一级）
         val gridTag = current.effectiveCategory.takeIf { it.isNotBlank() }
         // 翻页后 merged 会累积到上千条，去重 + 逐条 copy 放 Default 线程（v1.9.6.3）
-        val mergedDedup = withContext(Dispatchers.Default) {
+        val mergedDedup = withContext(computeDispatcher) {
             sinkAdults(
                 com.novelreader.core.util.VideoDedupe.byTitle(merged)
                     .map { if (gridTag != null) it.copy(tags = it.tags + gridTag) else it },

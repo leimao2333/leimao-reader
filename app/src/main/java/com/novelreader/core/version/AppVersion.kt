@@ -17,7 +17,7 @@ package com.novelreader.core.version
 object AppVersion {
 
     /** 当前应用版本号（四段式：顶端版本.大版本.小版本.修订；与 build.gradle.kts 的 versionName 保持一致） */
-    const val CURRENT_VERSION = "1.9.7.9"
+    const val CURRENT_VERSION = "1.9.8.6"
 
     /**
      * 更新日志。
@@ -25,6 +25,53 @@ object AppVersion {
      * 每个版本一条，按时间倒序排列（最新在前）。
      */
     val CHANGELOG: List<VersionEntry> = listOf(
+        VersionEntry(
+            version = "1.9.8.6",
+            date = "2026-12-11",
+            changes = listOf(
+                "**漫画图片兜底**：补 `data-original` / `data-lazy-src` / `data-actualsrc` / `data-cfsrc` / `data-lazyload` 等懒加载字段，`srcset` 按 `w/x` 取最大档，并支持 `noscript`、`source`、`og:image`、CSS `background-image` 与纯文本图片地址。",
+                "**视频地址兜底**：补 `video_url` / `play_url` / `m3u8_url` / `mp4_url` / `hls` / `dash` / `mpd` / `sources` / `streams` / `file` 等键；支持 JS 转义斜杠、协议相对地址、JSONP、`og:video` meta 与 JS 变量；`vod_play_url` 兼容线路名前缀和 URL 编码分隔符。",
+                "**JSON 图片兜底**：补单复数 / camel / snake 常见键；未知键只在像图片地址时收；字符串里的 HTML 与二次编码 JSON 继续解析；长 `data:image` 保留、短占位丢弃。",
+                "规则抽到 `core/util/MediaFallbackRules.kt`，JSON 源与 legado 源共用，新增 12 条单测。",
+            ),
+        ),
+        VersionEntry(
+            version = "1.9.8.5",
+            date = "2026-12-11",
+            changes = listOf(
+                "**贴边滚动条拖动被返回手势截走**：滚动条仍贴屏幕右缘，只在拇指附近做一小块手势排除（随拇指移动，避开单边 200dp 上限），拖动不再触发返回。",
+                "**滚动条与内容之间空隙过大**：滚动条改为覆盖在内容上，不再单独占 24dp 窄栏；宫格右侧内边距 8dp，拇指与卡片间距约 1dp。",
+            ),
+        ),
+        VersionEntry(
+            version = "1.9.8.4",
+            date = "2026-12-11",
+            changes = listOf(
+                "**漫画解析补齐兜底**：规则没写 / 站点改键名时，按常见键递归找图片，或扫整页 img（data-src 等属性回退），过滤图标与占位图。",
+                "**视频解析补齐兜底**：多键查找 → 多线路拆分（优先选集数最多的线路）→ video/source 地址 → m3u8/mp4 正则；付费墙回绝页也会给出明确原因。",
+                "**自研 JSON 源同步增强**：图片与视频规则支持 `||` 多路径，全落空时扫整页地址。",
+            ),
+        ),
+        VersionEntry(
+            version = "1.9.8.1",
+            date = "2026-12-11",
+            changes = listOf(
+                "**滚动条点/拖都没反应**：触控带太窄（标签搜索只有 8dp），落在滑块之外就完全没有响应；现在加宽到 20dp（按住 24dp），并支持点轨道跳转，位置保持贴右不变。",
+                "**点轨道没反应**：点在滑块以外的轨道上现在按落点比例跳转，不再什么都不做。",
+                "**视频结果上的「已收录」角标**：改成右上角小三角，不再用文字条压住封面。",
+            ),
+        ),
+        VersionEntry(
+            version = "1.9.8.0",
+            date = "2026-12-11",
+            changes = listOf(
+                "**滚动条按不中、按过之后卡片点不开**：命中区以前写死「距右 16dp」，而滑块实际画在距右 22dp 多的位置，两处根本不重叠；现在按滑块的实际绘制位置算命中区并留容错，抬起事件一律不吞，轻微抖动按点击处理。",
+                "**连点多次反复进入视频**：搜索结果同一条目 600ms 内的重复点击只放行一次，与导航层的路由防抖叠加。",
+                "**宫格态滚动条不跟手**：宫格模式以前也绑着列表状态，现在绑到宫格状态。",
+                "**滚动条改为独立窄栏**：不再叠在卡片上抢触摸区，触控带加宽到 20dp（按住 24dp）。",
+                "**按下就有马达震动反馈**：手指落到滚动条上立即短震一次，不再等产生位移。",
+            ),
+        ),
         VersionEntry(
             version = "1.9.7.9",
             date = "2026-12-02",
